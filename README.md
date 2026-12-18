@@ -91,7 +91,26 @@ Each sidecar `AGENTS.md` instructs agents to:
 2. Claim a task (`in_progress`) when one covers their work.
 3. Before finishing: mark tasks done, add tasks for discovered follow-ups, append a dated `agent-log.md` summary, refresh `context.md`, and run `devcenter sync`.
 
-New tasks start in the `inbox` status. Triage them on the board (accept to backlog, move to next, or delete, one key each) so agent-proposed follow-ups never pile up unreviewed. Task completions and new tasks flow back through `tasks.yaml` and `agent-log.md`, land in the home repo via `devcenter sync`, and show up in the dashboard and `devcenter list`.
+New tasks start in the `inbox` status. Triage them in Tickets or on the project board so agent-proposed follow-ups never pile up unreviewed. Task completions and new tasks flow back through `tasks.yaml` and `agent-log.md`, land in the home repo via `devcenter sync`, and show up in the dashboard and `devcenter list`.
+
+### Readable tickets
+
+A ticket has two halves. `title`, `what`, `why` and `done_when` are short and plain, for the person deciding. `notes` holds the technical detail, for the agent doing the work. An optional `flag` records a doubt about the ticket itself ("Looks done: ...").
+
+```bash
+devcenter task add "Back up the photo library" \
+  --what "Copy the library to a second disk every night." \
+  --why "One failed disk loses everything." \
+  --done-when "A restore has been tested" \
+  --notes "technical detail for agents"
+devcenter task describe DC-012 --what "..." --why "..." --done-when "..."
+```
+
+The board, CLI and API accept a title alone as an inbox draft. Add What, Why and Done when before scheduling it. Use `--blocked-on "Design approval"` with `task add` or `task describe` to record a blocker. Testing steps and agent notes are optional.
+
+### Thread cards
+
+`threads.yaml` in the home repo records where each agent conversation stands, so it can be closed without losing anything. `devcenter thread save <id>` writes a card (state is `needs_you`, `unfinished`, `settle` or `settled`), `thread list` shows the open ones, and `thread settle <id>` hides a card. Hiding a card leaves the conversation open in T3. Restore it from Hidden conversations. The date is the last saved handoff. After seven days the board flags it as potentially outdated. Use `--link` for a T3 link and `--task project/id` to disambiguate ticket IDs.
 
 ## Standards
 
@@ -117,7 +136,13 @@ devcenter service uninstall
 
 `devcenter ensure` and `devcenter status` print the board URL, or a hint when it is not running. For development, `npm run dev` serves the same app with hot reload.
 
-Scans `~/dev` by default and renders repository health (branches, dirty state, ahead/behind, stashes, worktrees), aggregated tasks, docs, standards compliance, and per-repo pages with branch maps and commit timelines.
+**Now** puts decisions and blockers in Focus. Double-check lists flagged tickets, including flagged blockers. Tickets sort across projects by priority, then recent activity when recorded. Opening a ticket from Now keeps you in that queue.
+
+**Tickets** keeps the project, search and selection in the URL. Use the arrow keys on the list or `j` and `k` to move. Unsaved edits survive switching tickets in the same tab until reload. If another editor changes the same field, review the saved value and your draft before replacing it. You can undo a deletion for ten minutes while the tab and server stay open. Reloading the tab clears the undo notice.
+
+Both views read the home repo directly and refresh every 20 seconds, so a project appears even without a checkout on this machine.
+
+**Projects** scans `~/dev` by default and renders repository health (branches, dirty state, ahead/behind, stashes, worktrees), aggregated tasks, docs, standards compliance, and per-repo pages with branch maps and commit timelines.
 
 Override the scan root with `DEV_CENTER_ROOT=/path npm run dev`, or copy `devcenter.config.example.json` to `devcenter.config.json`:
 

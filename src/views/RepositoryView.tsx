@@ -1,3 +1,4 @@
+import type { TaskSaved } from "../types";
 import { useEffect, useMemo, useState } from "react";
 import { DocBrowser } from "../components/DocBrowser";
 import { TaskBoard, toBoardTasks } from "../components/TaskBoard";
@@ -523,7 +524,7 @@ export function RepositoryView({
   project?: ProjectSummary;
   onBack: () => void;
   showOptionalMetadataIssues: boolean;
-  onTaskSaved: (projectId: string, tasks: ProjectTask[]) => void;
+  onTaskSaved: TaskSaved;
 }) {
   const [tab, setTab] = useState<RepoTab>("tasks");
 

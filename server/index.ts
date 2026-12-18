@@ -4,9 +4,11 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import { loadRuntimeConfig, loadStandards } from "./config";
 import { collapseSharedSidecars, discoverProjects, withExtraProjects } from "./discovery";
-import { collectProject, createProjectTask, deleteProjectTask, readProjectDocument, updateProjectTask } from "./devcenter";
+import { DeleteConflict, TaskConflict, collectProject, createProjectTask, removeForUndo, readProjectDocument, updateProjectTask, type ProjectTaskChanges } from "./devcenter";
 import { collectBranchCommits } from "./git";
-import type { BranchCommitsResponse, DocumentResponse, ProjectsResponse, TaskCreateResponse, TaskUpdateResponse } from "../src/types";
+import { resolveDevCenterHome } from "./home";
+import { collectWork, saveThread } from "./work";
+import type { ProjectTask, BranchCommitsResponse, DocumentResponse, ProjectsResponse, TaskCreateResponse, TaskUpdateResponse, ThreadState } from "../src/types";
 
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -18,6 +20,10 @@ function isPathInside(parent: string, child: string): boolean {
 
 function isServedProject(config: { scanRoot: string; extraProjects: string[] }, projectPath: string): boolean {
   return [config.scanRoot, ...config.extraProjects].some((root) => isPathInside(root, projectPath));
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && Boolean(item.trim())) : [];
 }
 
 async function mapWithConcurrency<T, R>(
@@ -51,6 +57,12 @@ async function rootExists(scanRoot: string): Promise<boolean> {
 
 async function createApp() {
   const config = await loadRuntimeConfig();
+  const { home } = await resolveDevCenterHome();
+  const homeProjects = path.join(home, "projects");
+  // Ticket writes may also target a project's own folder in the home repo. Documents
+  // and git history may not: from there they would expose the private repo around it.
+  const takesTasks = (projectPath: string) =>
+    isServedProject(config, projectPath) || path.dirname(path.resolve(projectPath)) === path.resolve(homeProjects);
   const app = express();
 
   app.use(express.json());
@@ -62,6 +74,27 @@ async function createApp() {
       maxDepth: config.maxDepth,
       generatedAt: new Date().toISOString()
     });
+  });
+
+  app.get("/api/work", async (_request, response, next) => {
+    try {
+      response.json(await collectWork(home, [config.scanRoot, ...config.extraProjects]));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/thread", async (request, response) => {
+    const body = (request.body ?? {}) as { id?: unknown; state?: unknown };
+    if (typeof body.id !== "string" || typeof body.state !== "string") {
+      response.status(400).json({ error: "id and state are required." });
+      return;
+    }
+    try {
+      response.json({ threads: await saveThread(home, body.id, { state: body.state as ThreadState }) });
+    } catch (error) {
+      response.status(400).json({ error: error instanceof Error ? error.message : "Thread could not be updated." });
+    }
   });
 
   app.get("/api/projects", async (_request, response, next) => {
@@ -131,7 +164,7 @@ async function createApp() {
 
   app.post("/api/task", async (request, response, next) => {
     try {
-      const body = (request.body ?? {}) as { path?: unknown; taskId?: unknown; changes?: unknown };
+      const body = (request.body ?? {}) as { path?: unknown; taskId?: unknown; changes?: unknown; original?: ProjectTask };
       const projectPath = typeof body.path === "string" ? body.path : "";
       const taskId = typeof body.taskId === "string" ? body.taskId : "";
       const changes = body.changes && typeof body.changes === "object" ? (body.changes as Record<string, unknown>) : {};
@@ -141,23 +174,32 @@ async function createApp() {
         return;
       }
 
-      if (!isServedProject(config, projectPath)) {
+      if (!takesTasks(projectPath)) {
         response.status(403).json({ error: "Project path is outside the configured scan root." });
         return;
       }
 
-      const stringChanges: Record<string, string> = {};
-      for (const key of ["title", "status", "priority", "branch", "notes"] as const) {
+      const taskChanges: ProjectTaskChanges = {};
+      for (const key of ["title", "status", "priority", "branch", "what", "why", "blocked_on", "flag", "notes"] as const) {
         if (typeof changes[key] === "string") {
-          stringChanges[key] = changes[key] as string;
+          taskChanges[key] = changes[key] as string;
+        }
+      }
+      for (const key of ["done_when", "testing"] as const) {
+        if (Array.isArray(changes[key])) {
+          taskChanges[key] = stringList(changes[key]);
         }
       }
 
       try {
-        const tasks = await updateProjectTask(projectPath, taskId, stringChanges);
+        const tasks = await updateProjectTask(projectPath, taskId, taskChanges, body.original);
         const payload: TaskUpdateResponse = { projectPath, taskId, tasks };
         response.json(payload);
       } catch (error) {
+        if (error instanceof TaskConflict) {
+          response.status(409).json({ error: error.message, current: error.current, fields: error.fields });
+          return;
+        }
         // Task updates fail on user-correctable input (missing file, unknown
         // id, invalid status), so report them as request errors.
         response.status(400).json({ error: error instanceof Error ? error.message : "Task could not be updated." });
@@ -175,7 +217,7 @@ async function createApp() {
         response.status(400).json({ error: "path is required." });
         return;
       }
-      if (!isServedProject(config, projectPath)) {
+      if (!takesTasks(projectPath)) {
         response.status(403).json({ error: "Project path is outside the configured scan root." });
         return;
       }
@@ -186,6 +228,11 @@ async function createApp() {
           title: text("title") ?? "",
           status: text("status"),
           priority: text("priority"),
+          what: text("what"),
+          blocked_on: text("blocked_on"),
+          why: text("why"),
+          done_when: stringList(body.done_when),
+          testing: stringList(body.testing),
           notes: text("notes")
         });
         const payload: TaskCreateResponse = { projectPath, taskId: created.id, tasks: created.tasks };
@@ -198,6 +245,24 @@ async function createApp() {
     }
   });
 
+  const deletions = new Map<string, () => Promise<ProjectTask[]>>();
+  app.post("/api/task/restore", async (request, response) => {
+    const id = request.body?.undoId;
+    const restore = deletions.get(id);
+    if (!restore) {
+      response.status(410).json({ error: "This deletion can no longer be undone." });
+      return;
+    }
+    deletions.delete(id);
+    try {
+      response.json({ tasks: await restore() });
+    } catch (error) {
+      response.status(error instanceof DeleteConflict ? 409 : 400).json({
+        error: error instanceof Error ? error.message : "Could not restore the ticket."
+      });
+    }
+  });
+
   app.delete("/api/task", async (request, response, next) => {
     try {
       const projectPath = String(request.query.path ?? "");
@@ -206,17 +271,22 @@ async function createApp() {
         response.status(400).json({ error: "path and taskId query parameters are required." });
         return;
       }
-      if (!isServedProject(config, projectPath)) {
+      if (!takesTasks(projectPath)) {
         response.status(403).json({ error: "Project path is outside the configured scan root." });
         return;
       }
 
       try {
-        const tasks = await deleteProjectTask(projectPath, taskId);
-        const payload: TaskUpdateResponse = { projectPath, taskId, tasks };
-        response.json(payload);
+        if (!request.body?.original?.revision) {
+          throw new DeleteConflict("Refresh and review the ticket before deleting.");
+        }
+        const { tasks, restore } = await removeForUndo(projectPath, taskId, request.body.original);
+        const undoId = crypto.randomUUID();
+        deletions.set(undoId, restore);
+        setTimeout(() => deletions.delete(undoId), 10 * 60_000).unref();
+        response.json({ projectPath, taskId, tasks, undoId });
       } catch (error) {
-        response.status(400).json({ error: error instanceof Error ? error.message : "Task could not be deleted." });
+        response.status(error instanceof DeleteConflict ? 409 : 400).json({ error: error instanceof Error ? error.message : "Task could not be deleted." });
       }
     } catch (error) {
       next(error);
@@ -280,7 +350,7 @@ async function createApp() {
 
 const { app, config } = await createApp();
 
-app.listen(config.port, () => {
+app.listen({ port: config.port, host: process.env.DEV_CENTER_HOST }, () => {
   console.log(`DevCenter running at http://localhost:${config.port}`);
   console.log(`Scanning ${config.scanRoot} with max depth ${config.maxDepth}`);
 });

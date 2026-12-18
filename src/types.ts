@@ -15,11 +15,63 @@ export interface ProjectMetadata {
 
 export interface ProjectTask {
   id: string;
+  revision?: string;
   title: string;
   status: TaskStatus;
+  updated?: string;
+  created?: string;
   priority?: string;
   branch?: string;
+  /** Plain-language summary for a person: what changes, why it matters, what bounds it. */
+  what?: string;
+  why?: string;
+  done_when?: string[];
+  blocked_on?: string;
+  testing?: string[];
+  /** One-sentence doubt about the ticket itself, such as "Looks done: ...". */
+  flag?: string;
+  /** Full technical detail, written by and for agents. */
   notes?: string;
+}
+
+export type ThreadState = "needs_you" | "unfinished" | "settle" | "settled";
+
+/** Where an agent conversation stands, so it can be closed without losing anything. */
+export interface ThreadCard {
+  id: string;
+  title: string;
+  project: string;
+  kind: string;
+  state: ThreadState;
+  summary: string;
+  left_off: string;
+  action_items: string[];
+  loose_ends: string[];
+  tasks: string[];
+  updated: string;
+  link: string;
+  hiddenFrom?: Exclude<ThreadState, "settled">;
+}
+
+export interface WorkProject {
+  id: string;
+  name: string;
+  /** Sidecar folder in the home repo; task writes go here. */
+  path: string;
+  /** The project's checkout on this machine, when there is one. */
+  checkout?: string;
+  summary?: string;
+  focus?: string;
+  tasks: ProjectTask[];
+}
+
+export interface WorkResponse {
+  generatedAt: string;
+  warnings: string[];
+  projects: WorkProject[];
+  threads: ThreadCard[];
+  threadsUnavailable: boolean;
+  ticketsIncomplete: boolean;
 }
 
 export interface TaskCounts {
@@ -201,6 +253,12 @@ export interface TaskChanges {
   status?: TaskStatus;
   priority?: string;
   branch?: string;
+  what?: string;
+  why?: string;
+  done_when?: string[];
+  blocked_on?: string;
+  testing?: string[];
+  flag?: string;
   notes?: string;
 }
 
@@ -209,6 +267,8 @@ export interface TaskCreateResponse {
   taskId: string;
   tasks: ProjectTask[];
 }
+
+export type TaskSaved = (projectId: string, tasks: ProjectTask[], deletion?: { taskId: string; undoId: string }) => void;
 
 export interface TaskUpdateResponse {
   projectPath: string;

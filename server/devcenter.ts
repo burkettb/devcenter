@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import YAML from "yaml";
+import { withFileLock, writeFileAtomic } from "./fileLock";
+import { checkSummary } from "../src/lib/summary";
 import { nextTaskId } from "./taskIds";
 import type {
   BranchIntent,
@@ -46,6 +49,15 @@ function toStringArray(value: unknown): string[] {
   return [];
 }
 
+/** A list, or a single string, of sentences. Unlike toStringArray, commas do not split. */
+function toLines(value: unknown): string[] | undefined {
+  const items = (Array.isArray(value) ? value : [value])
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : undefined;
+}
+
 function normalizeMetadata(value: unknown): ProjectMetadata {
   if (!isObject(value)) {
     return { stack: [], tags: [] };
@@ -63,6 +75,11 @@ function normalizeMetadata(value: unknown): ProjectMetadata {
   };
 }
 
+function taskIdOf(value: unknown, index: number): string {
+  const id = isObject(value) && (typeof value.id === "string" || typeof value.id === "number") ? String(value.id) : "";
+  return id || `task-${index + 1}`;
+}
+
 function normalizeTask(value: unknown, index: number): ProjectTask | undefined {
   if (!isObject(value)) {
     return undefined;
@@ -77,11 +94,20 @@ function normalizeTask(value: unknown, index: number): ProjectTask | undefined {
   const status = taskStatuses.includes(rawStatus as TaskStatus) ? (rawStatus as TaskStatus) : "backlog";
 
   return {
-    id: typeof value.id === "string" && value.id.length > 0 ? value.id : `task-${index + 1}`,
+    id: taskIdOf(value, index),
+    revision: createHash("sha256").update(JSON.stringify(value)).digest("hex"),
     title,
     status,
+    updated: typeof value.updated === "string" ? value.updated : undefined,
+    created: typeof value.created === "string" ? value.created : undefined,
     priority: typeof value.priority === "string" ? value.priority : undefined,
     branch: typeof value.branch === "string" ? value.branch : undefined,
+    what: typeof value.what === "string" ? value.what : undefined,
+    why: typeof value.why === "string" ? value.why : undefined,
+    done_when: toLines(value.done_when),
+    testing: toLines(value.testing),
+    blocked_on: typeof value.blocked_on === "string" ? value.blocked_on : undefined,
+    flag: typeof value.flag === "string" && value.flag.trim() ? value.flag : undefined,
     notes: typeof value.notes === "string" ? value.notes : undefined
   };
 }
@@ -206,7 +232,7 @@ async function architectureDocuments(repoPath: string): Promise<ProjectDocument[
   );
 }
 
-async function readMetadata(repoPath: string): Promise<{ exists: boolean; metadata: ProjectMetadata; parseError?: string }> {
+export async function readMetadata(repoPath: string): Promise<{ exists: boolean; metadata: ProjectMetadata; parseError?: string }> {
   const result = await readYaml(path.join(repoPath, ".devcenter", "project.yaml"));
   return {
     exists: result.exists,
@@ -224,12 +250,13 @@ async function readBranchIntents(repoPath: string): Promise<{ exists: boolean; i
   };
 }
 
-async function readTasks(repoPath: string): Promise<{ exists: boolean; tasks: ProjectTask[]; parseError?: string }> {
+export async function readTasks(repoPath: string): Promise<{ exists: boolean; tasks: ProjectTask[]; parseError?: string }> {
   const result = await readYaml(path.join(repoPath, ".devcenter", "tasks.yaml"));
   const values = Array.isArray(result.value) ? result.value : [];
+  const wrongShape = result.value !== undefined && result.value !== null && !Array.isArray(result.value);
   return {
     exists: result.exists,
-    parseError: result.parseError,
+    parseError: result.parseError ?? (wrongShape ? "expected a list of tasks" : undefined),
     tasks: values.map(normalizeTask).filter((task): task is ProjectTask => Boolean(task))
   };
 }
@@ -239,6 +266,12 @@ export interface ProjectTaskChanges {
   status?: string;
   priority?: string;
   branch?: string;
+  what?: string;
+  why?: string;
+  done_when?: string[];
+  blocked_on?: string;
+  testing?: string[];
+  flag?: string;
   notes?: string;
 }
 
@@ -274,7 +307,7 @@ async function readRawTaskList(repoPath: string): Promise<{ tasksPath: string; p
 }
 
 async function writeRawTaskList(tasksPath: string, parsed: unknown[]): Promise<ProjectTask[]> {
-  await fs.writeFile(tasksPath, YAML.stringify(parsed, { lineWidth: 100, minContentWidth: 0 }), "utf8");
+  await writeFileAtomic(tasksPath, YAML.stringify(parsed, { lineWidth: 100, minContentWidth: 0 }));
   return parsed.map(normalizeTask).filter((task): task is ProjectTask => Boolean(task));
 }
 
@@ -282,11 +315,16 @@ export interface NewProjectTask {
   title: string;
   status?: string;
   priority?: string;
+  what?: string;
+  why?: string;
+  done_when?: string[];
+  blocked_on?: string;
+  testing?: string[];
   notes?: string;
 }
 
 /** Append a task to `<repoPath>/.devcenter/tasks.yaml`. Returns the new id and the task list. */
-export async function createProjectTask(repoPath: string, input: NewProjectTask): Promise<{ id: string; tasks: ProjectTask[] }> {
+async function createProjectTaskUnlocked(repoPath: string, input: NewProjectTask): Promise<{ id: string; tasks: ProjectTask[] }> {
   const title = input.title.trim();
   if (!title) {
     throw new Error("Task title cannot be empty.");
@@ -298,29 +336,69 @@ export async function createProjectTask(repoPath: string, input: NewProjectTask)
   }
 
   const { tasksPath, parsed } = await readRawTaskList(repoPath);
+  checkSummary({ ...input, status });
   const existingIds = parsed.map((entry) => (isObject(entry) && typeof entry.id === "string" ? entry.id : ""));
   const id = nextTaskId(path.basename(repoPath), existingIds);
-  const record: Record<string, unknown> = { id, title, status, priority: input.priority || "medium", branch: "", notes: input.notes ?? "" };
+  const record: Record<string, unknown> = {
+    id,
+    title,
+    ...(input.blocked_on?.trim() ? { blocked_on: input.blocked_on.trim() } : {}),
+    ...(input.what ? { what: input.what } : {}),
+    ...(input.why ? { why: input.why } : {}),
+    ...(input.done_when?.length ? { done_when: input.done_when } : {}),
+    ...(input.testing?.length ? { testing: input.testing } : {}),
+    status,
+    priority: input.priority || "medium",
+    branch: "",
+    notes: input.notes ?? ""
+  };
+  record.updated = new Date().toISOString();
   parsed.push(record);
   return { id, tasks: await writeRawTaskList(tasksPath, parsed) };
 }
 
-/** Remove one task. The home repo's git history is the undo. */
-export async function deleteProjectTask(repoPath: string, taskId: string): Promise<ProjectTask[]> {
+async function deleteProjectTaskUnlocked(repoPath: string, taskId: string, original?: ProjectTask) {
   const { tasksPath, parsed } = await readRawTaskList(repoPath);
-  const index = parsed.findIndex((entry) => isObject(entry) && typeof entry.id === "string" && entry.id.toLowerCase() === taskId.toLowerCase());
+  const index = parsed.findIndex((entry, position) => isObject(entry) && taskIdOf(entry, position).toLowerCase() === taskId.toLowerCase());
   if (index === -1) {
     throw new Error(`No task with id "${taskId}" in this project.`);
   }
 
-  parsed.splice(index, 1);
-  return writeRawTaskList(tasksPath, parsed);
+  if (original) {
+    const current = normalizeTask(parsed[index], index);
+    if (!current || !original.revision || original.revision !== current.revision) {
+      throw new DeleteConflict("This ticket changed. Refresh and review it before deleting.");
+    }
+  }
+  const [removed] = parsed.splice(index, 1);
+  const tasks = await writeRawTaskList(tasksPath, parsed);
+  // Keep the original YAML record on the server, including fields not in ProjectTask.
+  async function restore() {
+    return withFileLock(tasksPath, async () => {
+      const { parsed: latest } = await readRawTaskList(repoPath);
+      if (latest.some((item, position) => taskIdOf(item, position).toLowerCase() === taskId.toLowerCase())) {
+        throw new DeleteConflict(`${taskId} is already in use. No tickets were changed.`);
+      }
+      latest.splice(index, 0, removed);
+      return writeRawTaskList(tasksPath, latest);
+    });
+  }
+  return { tasks, restore };
 }
 
-export async function updateProjectTask(
+export class DeleteConflict extends Error {}
+
+export class TaskConflict extends Error {
+  constructor(readonly current: ProjectTask, readonly fields: string[]) {
+    super(`Another edit changed ${fields.join(", ")}. Review the saved values before trying again.`);
+  }
+}
+
+async function updateProjectTaskUnlocked(
   repoPath: string,
   taskId: string,
-  changes: ProjectTaskChanges
+  changes: ProjectTaskChanges,
+  original?: ProjectTask
 ): Promise<ProjectTask[]> {
   const { tasksPath, parsed } = await readRawTaskList(repoPath);
 
@@ -328,14 +406,25 @@ export async function updateProjectTask(
     if (!isObject(candidate)) {
       return false;
     }
-    const id = typeof candidate.id === "string" && candidate.id.length > 0 ? candidate.id : `task-${index + 1}`;
-    return id.toLowerCase() === taskId.toLowerCase();
+    return taskIdOf(candidate, index).toLowerCase() === taskId.toLowerCase();
   }) as Record<string, unknown> | undefined;
 
   if (!entry) {
     throw new Error(`No task with id "${taskId}" in this project.`);
   }
 
+  // Compare only fields in the patch, while still holding the file lock.
+  if (original) {
+    const current = normalizeTask(entry, parsed.indexOf(entry));
+    if (!current) throw new Error("This ticket is no longer readable.");
+    const fields = (Object.keys(changes) as (keyof ProjectTaskChanges)[]).filter((key) =>
+      JSON.stringify(original[key]) !== JSON.stringify(current[key]) &&
+      JSON.stringify(changes[key]) !== JSON.stringify(current[key])
+    );
+    if (fields.length) throw new TaskConflict(current, fields);
+  }
+
+  const previous = { ...entry };
   if (changes.title !== undefined) {
     const title = changes.title.trim();
     if (!title) {
@@ -363,6 +452,21 @@ export async function updateProjectTask(
     entry.notes = changes.notes;
   }
 
+  // Optional fields disappear from the file when cleared instead of lingering empty.
+  for (const key of ["what", "why", "done_when", "testing", "flag", "blocked_on"] as const) {
+    const value = changes[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (value.length === 0) {
+      delete entry[key];
+    } else {
+      entry[key] = value;
+    }
+  }
+
+  checkSummary(entry, previous);
+  entry.updated = new Date().toISOString();
   return writeRawTaskList(tasksPath, parsed);
 }
 
@@ -697,4 +801,25 @@ export async function readProjectDocument(repoPath: string, relativePath: string
   }
 
   return fs.readFile(resolved, "utf8");
+}
+
+export async function createProjectTask(repoPath: string, input: NewProjectTask): Promise<{ id: string; tasks: ProjectTask[] }> {
+  return withFileLock(path.join(repoPath, ".devcenter", "tasks.yaml"), () => createProjectTaskUnlocked(repoPath, input));
+}
+
+export async function deleteProjectTask(repoPath: string, taskId: string, original?: ProjectTask): Promise<ProjectTask[]> {
+  return (await removeForUndo(repoPath, taskId, original)).tasks;
+}
+
+export async function removeForUndo(repoPath: string, taskId: string, original?: ProjectTask) {
+  return withFileLock(path.join(repoPath, ".devcenter", "tasks.yaml"), () => deleteProjectTaskUnlocked(repoPath, taskId, original));
+}
+
+export async function updateProjectTask(
+  repoPath: string,
+  taskId: string,
+  changes: ProjectTaskChanges,
+  original?: ProjectTask
+): Promise<ProjectTask[]> {
+  return withFileLock(path.join(repoPath, ".devcenter", "tasks.yaml"), () => updateProjectTaskUnlocked(repoPath, taskId, changes, original));
 }

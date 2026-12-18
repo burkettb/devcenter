@@ -29,7 +29,7 @@ describe("updateProjectTask", () => {
   it("updates provided fields and returns the normalized list", async () => {
     const root = await makeProject([
       { id: "AB-001", title: "First", status: "backlog", priority: "medium" },
-      { id: "AB-002", title: "Second", status: "next" }
+      { id: "AB-002", title: "Second", status: "next", what: "Try it", why: "Verify", done_when: ["Passed"] }
     ]);
 
     const tasks = await updateProjectTask(root, "AB-002", { status: "in_progress", priority: "high", notes: "Started." });
@@ -99,7 +99,10 @@ describe("createProjectTask", () => {
     const raw = await readRawTasks(root);
     assert.equal(raw.length, 2);
     assert.equal(raw[0].created, "2026-01-01");
-    assert.deepEqual(raw[1], { id: "GW-010", title: "New one", status: "inbox", priority: "medium", branch: "", notes: "why" });
+    const { updated, ...fields } = raw[1];
+    assert.equal(updated, created.tasks[1].updated);
+    assert.ok(Number.isFinite(Date.parse(String(updated))));
+    assert.deepEqual(fields, { id: "GW-010", title: "New one", status: "inbox", priority: "medium", branch: "", notes: "why" });
   });
 
   it("rejects empty titles and unknown statuses", async () => {
@@ -120,4 +123,31 @@ describe("deleteProjectTask", () => {
     assert.equal((await readRawTasks(root))[0].source, "audit");
     await assert.rejects(deleteProjectTask(root, "A-002"), /No task with id/);
   });
+});
+
+it("requires a summary on scheduling, but accepts inbox drafts and a combined edit", async () => {
+  const root = await makeProject([]);
+  await assert.rejects(createProjectTask(root, { title: "A", status: "next", why: "  " }), /What, Why, Done when/);
+  const { id } = await createProjectTask(root, { title: "Draft", what: "Do it" });
+  await assert.rejects(updateProjectTask(root, id, { status: "next" }), /Why, Done when/);
+  assert.equal((await readRawTasks(root))[0].status, "inbox");
+  const [task] = await updateProjectTask(root, id, {
+    status: "blocked", why: "To launch", done_when: ["Released"], blocked_on: "Design approval"
+  });
+  assert.equal(task.blocked_on, "Design approval");
+  await assert.rejects(updateProjectTask(root, id, { done_when: [] }), /Done when/);
+});
+
+it("restores the exact deleted record under lock without overwriting a reused ID", async () => {
+  const record = { id: "AB-002", title: "Keep", status: "inbox", notes: "Detail", source: { links: ["one"] } };
+  const root = await makeProject([{ id: "AB-001", title: "Other" }, record]);
+  const { removeForUndo } = await import("./devcenter");
+  const deletion = await removeForUndo(root, record.id);
+  await deletion.restore();
+  assert.deepEqual((await readRawTasks(root))[1], record);
+  const second = await removeForUndo(root, record.id);
+  const { id } = await createProjectTask(root, { title: "New" });
+  assert.equal(id, record.id);
+  await assert.rejects(second.restore(), /already in use/);
+  assert.equal((await readRawTasks(root))[1].title, "New");
 });
