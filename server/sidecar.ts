@@ -226,33 +226,15 @@ export async function createSidecarContext(
 }
 
 function defaultAgents(projectName: string): string {
-  return `# ${projectName} — Agent Instructions
+  return `# ${projectName}
 
-This file and \`.devcenter/\` are private DevCenter project memory. They live in the DevCenter home repo and appear here through local symlinks that the project repo never tracks. Treat them as the communication channel between you and the project owner.
+This file and \`.devcenter/\` are private, untracked links. Keep workflow notes here and DevCenter out of public project docs.
 
-## Standards and context
-
-\`devcenter ensure\` prints \`.devcenter/standards.yaml\` and \`.devcenter/context.md\` at session start when it runs from a SessionStart hook. Read \`.devcenter/global-standards.yaml\` before branching, committing, pushing, opening a PR/MR, or setting up a repo or CI. It is a generated snapshot of the merged global standards (devcenter defaults + environment overlay); edit the sources in the DevCenter repos, never this file.
-
-## Before you start
-
-1. If the session did not start with the project standards and context, read \`.devcenter/standards.yaml\` and \`.devcenter/context.md\`.
-2. Read \`.devcenter/project.yaml\` and \`.devcenter/tasks.yaml\`.
-3. If a task in \`tasks.yaml\` covers your work, take it: set its status to \`in_progress\`.
-4. Working in parallel with other threads? Use a git worktree, then run \`devcenter attach\` inside it — the links restore automatically and point at this same shared memory.
-
-## While you work
-
-- Keep public project docs (README, setup, architecture) product-facing; they must not mention DevCenter.
-- Local paths, workflow notes, branch intent, and handoff context belong in these private files instead.
-
-## Before you finish
-
-1. Update \`.devcenter/tasks.yaml\`: mark finished work \`done\`, and add a task for any follow-up you discovered (\`devcenter task add "<title>"\` works from this directory).
-2. Append a dated summary of what you did to \`.devcenter/agent-log.md\` (\`devcenter log "<summary>"\`).
-3. Update \`.devcenter/context.md\` if the project's state, problems, or next steps changed.
-4. Record durable choices in \`.devcenter/decisions.md\`.
-5. If the \`devcenter\` CLI is available, run \`devcenter sync\` to publish the memory update.
+- Follow \`.devcenter/standards.yaml\` and \`.devcenter/context.md\`. Read either file if \`devcenter ensure\` didn't supply it.
+- Read \`.devcenter/global-standards.yaml\` before branching, committing, pushing, opening a PR/MR, or setting up a repo or CI. Project rules override this generated file.
+- For read-only questions, skip task tracking and handoff.
+- Before edits, run \`devcenter task list\`. Read only matching entries in \`.devcenter/tasks.yaml\` and claim the relevant task with \`devcenter task start <id>\`. For parallel work, use a git worktree and run \`devcenter attach\` there.
+- After changes, mark finished tasks with \`devcenter task done <id>\`, add follow-ups with \`devcenter task add "<title>"\`, and run \`devcenter log "<summary>"\`. Update \`.devcenter/context.md\` for changed state and \`.devcenter/decisions.md\` for durable choices. Run \`devcenter sync\` if available.
 `;
 }
 
@@ -1009,7 +991,7 @@ async function sessionBriefing(devcenterTarget: string): Promise<string[]> {
     sections.push(`\n${label} (${relativePath}):\n${capText(raw, briefingLimits[fileName], relativePath)}`);
   }
   sections.push(
-    "\nRead .devcenter/global-standards.yaml before branching, committing, pushing, opening a PR/MR, or setting up a repo or CI. Tasks live in .devcenter/tasks.yaml."
+    "\nRead .devcenter/global-standards.yaml before branching, committing, pushing, opening a PR/MR, or setting up a repo or CI. Before edits, run devcenter task list."
   );
   return sections;
 }
