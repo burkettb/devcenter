@@ -12,6 +12,7 @@ import { Tabs } from "../slate/navigation/Tabs";
 import {
   branchIsStale,
   branchRoleHues,
+  branchTrackingMetric,
   buildBranchMapRows,
   formatAheadBehind,
   formatCommitStats,
@@ -274,7 +275,8 @@ function GitDetails({ project }: { project: ProjectSummary }) {
                   {branch.name === project.git.currentBranch ? <Badge tone="info">Current</Badge> : null}
                   {branchIsStale(branch) ? <Badge tone="warning">Stale</Badge> : null}
                   <span className="dc-git-muted">
-                    {branch.upstream ?? "No upstream"} · {formatAheadBehind(branch)}
+                    {branch.upstream ? `${branch.upstream} · ` : ""}
+                    {branch.upstreamMissing ? "Missing locally" : formatAheadBehind(branch)}
                   </span>
                 </div>
               ))}
@@ -553,7 +555,7 @@ export function RepositoryView({
     { label: "Blocked", value: project.taskCounts.blocked, tone: project.taskCounts.blocked ? "danger" : undefined },
     { label: "Branches", value: project.git.branchCount },
     { label: "Dirty Files", value: dirtyCount, tone: dirtyCount ? "warning" : undefined },
-    { label: "Ahead / Behind", value: `${project.git.ahead ?? 0} / ${project.git.behind ?? 0}` },
+    branchTrackingMetric(project.git),
     { label: "Last Change", value: formatRelative(project.lastChange ?? project.git.lastCommit.date) }
   ];
 
