@@ -7,6 +7,7 @@ import { collapseSharedSidecars, discoverProjects, withExtraProjects } from "./d
 import { DeleteConflict, TaskConflict, collectProject, createProjectTask, removeForUndo, readProjectDocument, updateProjectTask, type ProjectTaskChanges } from "./devcenter";
 import { collectBranchCommits } from "./git";
 import { resolveDevCenterHome } from "./home";
+import { isAllowedHost, listenHost } from "./network";
 import { collectWork, saveThread } from "./work";
 import type { ProjectTask, BranchCommitsResponse, DocumentResponse, ProjectsResponse, TaskCreateResponse, TaskUpdateResponse, ThreadState } from "../src/types";
 
@@ -65,6 +66,14 @@ async function createApp() {
     isServedProject(config, projectPath) || path.dirname(path.resolve(projectPath)) === path.resolve(homeProjects);
   const app = express();
 
+  // A web page can point its own domain at 127.0.0.1, so only answer to names we expect.
+  app.use((request, response, next) => {
+    if (isAllowedHost(request.headers.host, process.env.DEV_CENTER_HOST)) {
+      next();
+      return;
+    }
+    response.status(403).json({ error: "Unexpected Host header. Set DEV_CENTER_HOST to serve the board under another name." });
+  });
   app.use(express.json());
 
   app.get("/api/health", (_request, response) => {
@@ -253,10 +262,11 @@ async function createApp() {
       response.status(410).json({ error: "This deletion can no longer be undone." });
       return;
     }
-    deletions.delete(id);
+    deletions.delete(id); // a second click must not restore it twice
     try {
       response.json({ tasks: await restore() });
     } catch (error) {
+      deletions.set(id, restore); // keep the only copy until a retry works
       response.status(error instanceof DeleteConflict ? 409 : 400).json({
         error: error instanceof Error ? error.message : "Could not restore the ticket."
       });
@@ -350,7 +360,7 @@ async function createApp() {
 
 const { app, config } = await createApp();
 
-app.listen({ port: config.port, host: process.env.DEV_CENTER_HOST }, () => {
+app.listen({ port: config.port, host: listenHost(process.env.DEV_CENTER_HOST) }, () => {
   console.log(`DevCenter running at http://localhost:${config.port}`);
   console.log(`Scanning ${config.scanRoot} with max depth ${config.maxDepth}`);
 });

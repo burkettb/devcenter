@@ -66,17 +66,19 @@ function DeleteNotice({ deletion, dismiss, restored }: {
   }, [deletion.undoId]);
   async function undo() {
     setBusy(true);
+    setError("");
     try {
       await restoreTask(deletion.undoId);
       restored();
       dismiss();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not restore ticket.");
+      setBusy(false);
     }
   }
   return <div className="dc-notice" role="status">
     {error || `Deleted ${deletion.taskId}.`}{" "}
-    {!error && <button className="dc-link" disabled={busy} onClick={undo}>Undo</button>}
+    <button className="dc-link" disabled={busy} onClick={undo}>{error ? "Try again" : "Undo"}</button>
     <button className="dc-link" onClick={dismiss}>Dismiss</button>
   </div>;
 }

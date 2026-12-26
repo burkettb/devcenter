@@ -138,7 +138,7 @@ it("requires a summary on scheduling, but accepts inbox drafts and a combined ed
   await assert.rejects(updateProjectTask(root, id, { done_when: [] }), /Done when/);
 });
 
-it("restores the exact deleted record under lock without overwriting a reused ID", async () => {
+it("restores the exact deleted record, under a new ID if the old one was reused", async () => {
   const record = { id: "AB-002", title: "Keep", status: "inbox", notes: "Detail", source: { links: ["one"] } };
   const root = await makeProject([{ id: "AB-001", title: "Other" }, record]);
   const { removeForUndo } = await import("./devcenter");
@@ -148,6 +148,8 @@ it("restores the exact deleted record under lock without overwriting a reused ID
   const second = await removeForUndo(root, record.id);
   const { id } = await createProjectTask(root, { title: "New" });
   assert.equal(id, record.id);
-  await assert.rejects(second.restore(), /already in use/);
-  assert.equal((await readRawTasks(root))[1].title, "New");
+  await second.restore();
+  const restored = await readRawTasks(root);
+  assert.deepEqual(restored.map(({ id: taskId, title }) => [taskId, title]), [["AB-001", "Other"], ["AB-003", "Keep"], ["AB-002", "New"]]);
+  assert.deepEqual(restored[1].source, record.source);
 });

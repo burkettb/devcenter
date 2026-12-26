@@ -376,10 +376,11 @@ async function deleteProjectTaskUnlocked(repoPath: string, taskId: string, origi
   async function restore() {
     return withFileLock(tasksPath, async () => {
       const { parsed: latest } = await readRawTaskList(repoPath);
-      if (latest.some((item, position) => taskIdOf(item, position).toLowerCase() === taskId.toLowerCase())) {
-        throw new DeleteConflict(`${taskId} is already in use. No tickets were changed.`);
-      }
-      latest.splice(index, 0, removed);
+      // A newer ticket may have taken the ID, so the restored one gets the next free one.
+      const ids = latest.map((item, position) => taskIdOf(item, position));
+      const taken = ids.some((id) => id.toLowerCase() === taskId.toLowerCase());
+      const record = taken && isObject(removed) ? { ...removed, id: nextTaskId(path.basename(repoPath), ids) } : removed;
+      latest.splice(index, 0, record);
       return writeRawTaskList(tasksPath, latest);
     });
   }

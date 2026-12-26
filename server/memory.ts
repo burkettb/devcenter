@@ -299,9 +299,19 @@ export async function sweepBacklogToInbox(
   const warnings: string[] = [];
   let total = 0;
   for (const target of targets) {
-    let rawTasks: Array<Record<string, unknown>>;
+    let moved: number;
     try {
-      rawTasks = await readRawTasks(target.tasksPath);
+      moved = await withFileLock(target.tasksPath, async () => {
+        const rawTasks = await readRawTasks(target.tasksPath);
+        const backlog = rawTasks.filter((task) => task.status === "backlog");
+        if (backlog.length > 0 && !options.dryRun) {
+          for (const task of backlog) {
+            task.status = "inbox";
+          }
+          await writeRawTasks(target.tasksPath, rawTasks);
+        }
+        return backlog.length;
+      });
     } catch (error) {
       if (options.all) {
         warnings.push(`${target.name}: skipped (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
@@ -310,18 +320,9 @@ export async function sweepBacklogToInbox(
       throw error;
     }
 
-    const backlog = rawTasks.filter((task) => task.status === "backlog");
-    if (backlog.length === 0) {
-      continue;
-    }
-
-    total += backlog.length;
-    messages.push(`${target.name}: ${backlog.length} backlog → inbox`);
-    if (!options.dryRun) {
-      for (const task of backlog) {
-        task.status = "inbox";
-      }
-      await writeRawTasks(target.tasksPath, rawTasks);
+    if (moved > 0) {
+      total += moved;
+      messages.push(`${target.name}: ${moved} backlog → inbox`);
     }
   }
 

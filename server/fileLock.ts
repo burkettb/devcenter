@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 
 // The board, the CLI and several agents edit the same YAML files. Every
@@ -8,10 +9,11 @@ const waitMs = 5_000;
 
 export async function withFileLock<T>(filePath: string, action: () => Promise<T>): Promise<T> {
   const lockPath = `${filePath}.lock`;
+  const token = randomUUID();
   const deadline = Date.now() + waitMs;
   for (;;) {
     try {
-      await (await fs.open(lockPath, "wx")).close();
+      await fs.writeFile(lockPath, token, { flag: "wx" });
       break;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -22,10 +24,8 @@ export async function withFileLock<T>(filePath: string, action: () => Promise<T>
       if (code !== "EEXIST") {
         throw error;
       }
-      const stats = await fs.stat(lockPath).catch(() => undefined);
-      if (stats && Date.now() - stats.mtimeMs > staleMs) {
-        await fs.rm(lockPath, { force: true });
-        continue;
+      if (await isStale(lockPath)) {
+        await removeStaleLock(lockPath);
       }
       if (Date.now() > deadline) {
         throw new Error(`${filePath} is being edited by something else. Try again in a moment.`);
@@ -36,7 +36,35 @@ export async function withFileLock<T>(filePath: string, action: () => Promise<T>
   try {
     return await action();
   } finally {
-    await fs.rm(lockPath, { force: true });
+    // A slow edit may have lost its lock to someone else; leave theirs alone.
+    if ((await fs.readFile(lockPath, "utf8").catch(() => "")) === token) {
+      await fs.rm(lockPath, { force: true });
+    }
+  }
+}
+
+async function isStale(lockPath: string): Promise<boolean> {
+  const stats = await fs.stat(lockPath).catch(() => undefined);
+  return stats !== undefined && Date.now() - stats.mtimeMs > staleMs;
+}
+
+/** Clear a crashed writer's lock. One waiter at a time, or the second would delete the first one's new lock. */
+async function removeStaleLock(lockPath: string): Promise<void> {
+  const guardPath = `${lockPath}.clearing`;
+  try {
+    await fs.writeFile(guardPath, "", { flag: "wx" });
+  } catch {
+    if (await isStale(guardPath)) {
+      await fs.rm(guardPath, { force: true });
+    }
+    return;
+  }
+  try {
+    if (await isStale(lockPath)) {
+      await fs.rm(lockPath, { force: true });
+    }
+  } finally {
+    await fs.rm(guardPath, { force: true });
   }
 }
 
