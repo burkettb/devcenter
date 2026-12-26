@@ -99,6 +99,20 @@ test("collapseSharedSidecars keeps one folder per linked sidecar", async () => {
 test("Projects reports changes only in discovered worktrees sharing the selected checkout's sidecar", async (t) => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-siblings-"));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
+
+  // Isolate both fixture commands and collectProject's Git reads from host config and hooks.
+  const originalEnv = process.env;
+  process.env = {
+    ...Object.fromEntries(Object.entries(originalEnv).filter(([key]) => !key.startsWith("GIT_"))),
+    HOME: base,
+    XDG_CONFIG_HOME: path.join(base, ".config"),
+    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_NOSYSTEM: "1"
+  };
+  t.after(() => {
+    process.env = originalEnv;
+  });
+
   const root = path.join(base, "dev");
   const main = path.join(root, "app");
   const sibling = path.join(root, "app feature");
@@ -108,14 +122,15 @@ test("Projects reports changes only in discovered worktrees sharing the selected
   const sidecar = path.join(base, "home", "app", ".devcenter");
   await mkdirp(main);
   await mkdirp(sidecar);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: main, encoding: "utf8", stdio: "pipe" }).trim();
-  git("init", "-b", "main");
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: main, env: process.env, encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "--template=", "-b", "main");
   await fs.writeFile(path.join(main, ".gitignore"), ".devcenter\n");
   git("add", ".gitignore");
   git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init");
   git("worktree", "add", "-b", "feature/search", sibling);
   git("worktree", "add", "--detach", outside);
-  git("clone", main, copy);
+  git("clone", "--template=", main, copy);
   // A stale registration can point at a worktree of the other clone.
   git("worktree", "add", "--detach", reused);
   await fs.rename(reused, path.join(base, "moved"));
