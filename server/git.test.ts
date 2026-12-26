@@ -23,6 +23,7 @@ async function makeGitRepo(t: TestContext, files: string[]) {
   const run = promisify(execFile);
   const git = (...args: string[]) => run("git", args, { cwd });
   await git("init");
+  await git("config", "core.hooksPath", ".git/no-hooks");
   for (const file of files) {
     await fs.writeFile(path.join(cwd, file), file);
   }
