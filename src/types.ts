@@ -103,6 +103,7 @@ export interface GitState {
   localBranches: LocalGitBranch[];
   remoteBranches: RemoteGitBranch[];
   worktrees: GitWorktree[];
+  worktreeListUnavailable?: boolean;
   stashes: GitStashEntry[];
   dirtyFiles: GitDirtyFile[];
   graph: GitGraphCommit[];

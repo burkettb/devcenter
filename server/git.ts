@@ -162,7 +162,7 @@ export function parseWorktrees(value?: string): GitWorktree[] {
   let current: GitWorktree | undefined;
 
   function pushCurrent(): void {
-    if (current && worktrees.length < GIT_DETAIL_LIMITS.worktrees) {
+    if (current) {
       worktrees.push(current);
     }
   }
@@ -385,8 +385,11 @@ function readStatus(repoPath: string): Promise<string | undefined> {
   return git(repoPath, ["status", "--porcelain=v1", "-z"]).catch(() => undefined);
 }
 
-async function checkSiblingWorktrees(repoPath: string, siblingPaths: string[], worktrees: GitWorktree[]): Promise<void> {
-  if (!siblingPaths.length) return;
+export async function collectWorktrees(repoPath: string, siblingPaths: string[], listing?: string) {
+  const registered = parseWorktrees(listing);
+  const limit = GIT_DETAIL_LIMITS.worktrees;
+  if (!siblingPaths.length) return { worktrees: registered.slice(0, limit) };
+  if (!registered.length) return { worktrees: registered, worktreeListUnavailable: true };
 
   // Resolve only discovered paths. Never probe other paths from git's registry.
   const [current, ...siblings] = await Promise.all(
@@ -395,14 +398,14 @@ async function checkSiblingWorktrees(repoPath: string, siblingPaths: string[], w
   const candidates = new Set(siblings);
   candidates.delete(current);
   // Consume each path once, even if Git has duplicate registrations.
-  const matches = worktrees.filter((tree) => candidates.delete(tree.path));
-  if (!matches.length) return;
+  const matches = registered.filter((tree) => candidates.delete(tree.path));
+  if (!matches.length) return { worktrees: registered.slice(0, limit) };
 
   // A registered path can have been reused by a different clone.
   const commonDirArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
   const commonDir = await gitOptional(repoPath, commonDirArgs);
   await Promise.all(
-    matches.map(async (tree, index) => {
+    matches.slice(0, limit).map(async (tree, index) => {
       const identity = commonDir && index < GIT_DETAIL_LIMITS.siblingStatuses
         ? await gitOptional(tree.path, [...commonDirArgs, "--show-toplevel"])
         : undefined;
@@ -411,6 +414,14 @@ async function checkSiblingWorktrees(repoPath: string, siblingPaths: string[], w
       tree.siblingStatus = status === undefined ? "unknown" : status ? "dirty" : "clean";
     })
   );
+
+  // Apply the display cap after matching. Keep the current checkout and
+  // checked siblings ahead of unrelated registry entries when space is tight.
+  if (registered.length > limit) {
+    const priority = (tree: GitWorktree) => tree.path === current ? 2 : tree.siblingStatus ? 1 : 0;
+    registered.sort((a, b) => priority(b) - priority(a));
+  }
+  return { worktrees: registered.slice(0, limit) };
 }
 
 export async function collectGitState(repoPath: string, siblingPaths: string[] = []): Promise<GitState> {
@@ -468,8 +479,7 @@ export async function collectGitState(repoPath: string, siblingPaths: string[] =
 
   const parsedLocalBranches = parseLocalBranches(localBranches);
   const parsedRemoteBranches = parseRemoteBranches(remoteBranches);
-  const parsedWorktrees = parseWorktrees(worktrees);
-  await checkSiblingWorktrees(repoPath, siblingPaths, parsedWorktrees);
+  const worktreeState = await collectWorktrees(repoPath, siblingPaths, worktrees);
   const parsedStashes = parseStashes(stashes);
   const dirtyFiles = parseDirtyFiles(status);
   const graphCommits = parseGitGraph(graph);
@@ -485,7 +495,7 @@ export async function collectGitState(repoPath: string, siblingPaths: string[] =
     detachedHead: branch ? undefined : detachedHead,
     localBranches: parsedLocalBranches,
     remoteBranches: parsedRemoteBranches,
-    worktrees: parsedWorktrees,
+    ...worktreeState,
     stashes: parsedStashes,
     dirtyFiles,
     graph: graphCommits,
@@ -494,7 +504,7 @@ export async function collectGitState(repoPath: string, siblingPaths: string[] =
     branchCount: localBranchCount + remoteBranchCount,
     staleBranchCount: metadata.staleBranchCount,
     orphanBranchCount: metadata.orphanBranchCount,
-    worktreeCount: parsedWorktrees.length,
+    worktreeCount: worktreeState.worktrees.length,
     stashCount: parsedStashes.length,
     ...statusCounts,
     statusUnknown: status === undefined,

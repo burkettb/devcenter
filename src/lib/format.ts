@@ -292,7 +292,8 @@ export function dirtyWorktreeCount(project: ProjectSummary): number {
 }
 
 function hasUnknownStatus(project: ProjectSummary): boolean {
-  return Boolean(project.git.statusUnknown) || project.git.worktrees.some((tree) => tree.siblingStatus === "unknown");
+  return Boolean(project.git.statusUnknown || project.git.worktreeListUnavailable)
+    || project.git.worktrees.some((tree) => tree.siblingStatus === "unknown");
 }
 
 export function projectMatchesDashboardFilter(project: ProjectSummary, filter: DashboardFilterKey): boolean {
@@ -339,7 +340,9 @@ export function dashboardSignals(project: ProjectSummary): string[] {
     signals.push(`stash ${project.git.stashCount}`);
   }
 
-  if (project.git.worktreeCount > 1) {
+  if (project.git.worktreeListUnavailable) {
+    signals.push("worktree status unknown");
+  } else if (project.git.worktreeCount > 1) {
     signals.push(`worktrees ${project.git.worktreeCount}`);
   }
 

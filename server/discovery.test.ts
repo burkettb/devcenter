@@ -8,6 +8,7 @@ import { dashboardSignals, dirtyWorktreeCount, projectMatchesDashboardFilter, re
 import { defaultStandards } from "./config";
 import { collectProject } from "./devcenter";
 import { collapseSharedSidecars, discoverProjects, withExtraProjects } from "./discovery";
+import { collectWorktrees } from "./git";
 
 async function mkdirp(directory: string): Promise<void> {
   await fs.mkdir(directory, { recursive: true });
@@ -146,6 +147,19 @@ test("Projects reports changes only in discovered worktrees sharing the selected
   assert.deepEqual(changed.git.dirtyFiles, []);
   assert.equal(changed.git.uncommittedCount, 0);
   assert.equal(changed.git.untrackedCount, 0);
+
+  // The display limit must not hide a discovered sibling behind unrelated entries.
+  const registry = Array.from({ length: 50 }, (_, index) => `worktree ${base}/other-${index}`);
+  registry.push(`worktree ${await fs.realpath(sibling)}`);
+  const crowded = await collectWorktrees(main, [sibling], registry.join("\n"));
+  assert.equal(crowded.worktrees.length, 50);
+  assert.ok(crowded.worktrees.some((tree) => tree.siblingStatus === "dirty"));
+
+  const failed = await collectWorktrees(main, [sibling], undefined);
+  const unavailable = { ...clean, git: { ...clean.git, ...failed } };
+  assert.equal(repoStateTone(unavailable).label, "Unknown");
+  assert.equal(projectMatchesDashboardFilter(unavailable, "clean"), false);
+  assert.equal(projectMatchesDashboardFilter(unavailable, "dirty"), false);
 
   // A broken index fails status but leaves the worktree registered and discoverable.
   await fs.writeFile(path.join(git("-C", sibling, "rev-parse", "--absolute-git-dir"), "index"), "invalid");
