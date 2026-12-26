@@ -786,7 +786,38 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
   };
 }
 
-async function removeExcludeEntries(projectPath: string, messages: string[]): Promise<void> {
+// info/exclude is shared. Check every checkout, including partial attachments
+// and broken links left by a moved home, before removing its entries.
+async function sharedExcludeWarning(projectPath: string): Promise<string | undefined> {
+  const result = await runGit(projectPath, ["worktree", "list", "--porcelain", "-z"]);
+  const unchecked = "Kept shared info/exclude entries because Git worktrees could not be checked.";
+  if (result.code !== 0 || !result.stdout.startsWith("worktree ")) {
+    return unchecked;
+  }
+
+  for (const field of result.stdout.split("\0")) {
+    if (!field.startsWith("worktree ")) {
+      continue;
+    }
+    const checkout = field.slice("worktree ".length);
+    if (checkout === projectPath) {
+      continue;
+    }
+    try {
+      // A registered checkout may be on an unmounted drive.
+      await fs.stat(checkout);
+      for (const name of [...localMemoryPaths, claudeLocalName]) {
+        if ((await lstatOptional(path.join(checkout, name)))?.isSymbolicLink()) {
+          return `Kept shared info/exclude entries because another worktree still has a symlink at ${name}.`;
+        }
+      }
+    } catch {
+      return unchecked;
+    }
+  }
+}
+
+async function removeExcludeEntries(projectPath: string, messages: string[], warnings: string[]): Promise<void> {
   const excludePath = await gitPath(projectPath, "info/exclude");
   if (!excludePath) {
     return;
@@ -797,10 +828,15 @@ async function removeExcludeEntries(projectPath: string, messages: string[]): Pr
     return;
   }
 
-  const lines = existing.split(/\r?\n/);
+  const lines = existing.split("\n");
   const managed = new Set(["AGENTS.md", "CLAUDE.md", ".devcenter/", ".devcenter"]);
-  const filtered = lines.filter((line) => !managed.has(line));
+  const filtered = lines.filter((line) => !managed.has(line.replace(/\r$/, "")));
   if (filtered.length !== lines.length) {
+    const warning = await sharedExcludeWarning(projectPath);
+    if (warning) {
+      warnings.push(warning);
+      return;
+    }
     await fs.writeFile(excludePath, filtered.join("\n"), "utf8");
     messages.push(`removed AGENTS.md, CLAUDE.md, and .devcenter/ from ${path.relative(projectPath, excludePath)}`);
   }
@@ -828,7 +864,7 @@ export async function detachSidecar(projectPathInput = ".", options: { devcenter
   }
 
   if (options.cleanExclude) {
-    await removeExcludeEntries(context.projectPath, messages);
+    await removeExcludeEntries(context.projectPath, messages, warnings);
   }
 
   return {

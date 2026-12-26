@@ -178,6 +178,58 @@ test("detach removes symlinks and optionally cleans exclude entries", async () =
   assert.equal(await fs.stat(path.join(devcenter, "projects", "DetachApp", "AGENTS.md")).then((stats) => stats.isFile()), true);
 });
 
+for (const first of ["main", "linked"]) {
+  test(`detach from the ${first} checkout keeps shared excludes until the last detach`, async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const devcenter = await makeDevCenterRoot(root);
+    const project = await makeGitRepo(root, "Shared App");
+    const linked = path.join(root, "Shared App café");
+    await git(project, ["worktree", "add", "--detach", linked]);
+    const exclude = path.join(project, ".git", "info", "exclude");
+    await fs.appendFile(exclude, "local-only.txt\r\n");
+    const original = await fs.readFile(exclude, "utf8");
+    await attachSidecar(project, devcenter);
+    await attachSidecar(linked, devcenter);
+    const attached = await fs.readFile(exclude, "utf8");
+
+    const [current, remaining] = first === "main" ? [project, linked] : [linked, project];
+    const options = { devcenterRoot: devcenter, cleanExclude: true };
+    const result = await detachSidecar(current, options);
+    assert.equal(await git(remaining, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /another worktree/i);
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+    for (const name of ["AGENTS.md", "CLAUDE.md", ".devcenter"]) {
+      await assert.rejects(fs.lstat(path.join(current, name)), /ENOENT/);
+      assert.ok((await fs.lstat(path.join(remaining, name))).isSymbolicLink());
+    }
+
+    const last = await detachSidecar(remaining, options);
+    assert.deepEqual(last.warnings, []);
+    assert.equal(await fs.readFile(exclude, "utf8"), original);
+  });
+}
+
+test("detach only checks shared excludes on request and protects a partial attachment", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const devcenter = await makeDevCenterRoot(root);
+  const project = await makeGitRepo(root, "PartialApp");
+  const linked = path.join(root, "PartialApp-thread");
+  await git(project, ["worktree", "add", "--detach", linked]);
+  await attachSidecar(project, devcenter);
+  await attachSidecar(linked, devcenter);
+  await fs.unlink(path.join(linked, "AGENTS.md"));
+  await fs.unlink(path.join(linked, ".devcenter"));
+
+  const plain = await detachSidecar(project, { devcenterRoot: devcenter });
+  assert.deepEqual(plain.warnings, []);
+  assert.equal(await git(linked, ["status", "--short"]), "");
+  const cleanup = await detachSidecar(project, { devcenterRoot: devcenter, cleanExclude: true });
+  assert.match(cleanup.warnings.join("\n"), /CLAUDE\.md/);
+  assert.equal(await git(linked, ["status", "--short"]), "");
+});
+
 test("commit stages and commits only the matching sidecar project", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
   const devcenter = await makeDevCenterRoot(root);
