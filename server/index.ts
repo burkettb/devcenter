@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import express from "express";
 import { createServer as createViteServer } from "vite";
@@ -7,7 +8,7 @@ import { collapseSharedSidecars, discoverProjects, withExtraProjects } from "./d
 import { DeleteConflict, TaskConflict, collectProject, createProjectTask, removeForUndo, readProjectDocument, updateProjectTask, type ProjectTaskChanges } from "./devcenter";
 import { collectBranchCommits } from "./git";
 import { resolveDevCenterHome } from "./home";
-import { isAllowedHost, listenHost } from "./network";
+import { isAllowedHost, listenHost, viteAllowedHosts } from "./network";
 import { collectWork, saveThread } from "./work";
 import type { ProjectTask, BranchCommitsResponse, DocumentResponse, ProjectsResponse, TaskCreateResponse, TaskUpdateResponse, ThreadState } from "../src/types";
 
@@ -65,6 +66,14 @@ async function createApp() {
   const takesTasks = (projectPath: string) =>
     isServedProject(config, projectPath) || path.dirname(path.resolve(projectPath)) === path.resolve(homeProjects);
   const app = express();
+  const server = http.createServer(app);
+  const findProjects = async () =>
+    collapseSharedSidecars(
+      await withExtraProjects(
+        await discoverProjects(config.scanRoot, config.maxDepth, config.excludeSubdirectories),
+        config.extraProjects
+      )
+    );
 
   // A web page can point its own domain at 127.0.0.1, so only answer to names we expect.
   app.use((request, response, next) => {
@@ -87,7 +96,7 @@ async function createApp() {
 
   app.get("/api/work", async (_request, response, next) => {
     try {
-      response.json(await collectWork(home, [config.scanRoot, ...config.extraProjects]));
+      response.json(await collectWork(home, (await findProjects()).map((project) => project.path)));
     } catch (error) {
       next(error);
     }
@@ -124,12 +133,7 @@ async function createApp() {
         return;
       }
 
-      const discoveredProjects = await collapseSharedSidecars(
-        await withExtraProjects(
-          await discoverProjects(config.scanRoot, config.maxDepth, config.excludeSubdirectories),
-          config.extraProjects
-        )
-      );
+      const discoveredProjects = await findProjects();
       const projects = await mapWithConcurrency(discoveredProjects, 4, (project) =>
         collectProject(project.path, config.scanRoot, standards, project.isRepo)
       );
@@ -344,7 +348,12 @@ async function createApp() {
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        // Hot reload shares the board's port. By default it opens its own on every address.
+        hmr: { server },
+        allowedHosts: viteAllowedHosts(process.env.DEV_CENTER_HOST)
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);
@@ -355,12 +364,12 @@ async function createApp() {
     response.status(500).json({ error: message });
   });
 
-  return { app, config };
+  return { server, config };
 }
 
-const { app, config } = await createApp();
+const { server, config } = await createApp();
 
-app.listen({ port: config.port, host: listenHost(process.env.DEV_CENTER_HOST) }, () => {
+server.listen({ port: config.port, host: listenHost(process.env.DEV_CENTER_HOST) }, () => {
   console.log(`DevCenter running at http://localhost:${config.port}`);
   console.log(`Scanning ${config.scanRoot} with max depth ${config.maxDepth}`);
 });

@@ -107,19 +107,19 @@ export async function saveThread(home: string, id: string, changes: Partial<Omit
   });
 }
 
-/** The checkout is whichever folder's .devcenter link resolves to this sidecar. */
-async function findCheckout(name: string, sidecar: string, roots: string[]): Promise<string | undefined> {
-  const target = await fs.realpath(path.join(sidecar, ".devcenter")).catch(() => undefined);
-  for (const candidate of roots.flatMap((root) => [path.join(root, name), root])) {
-    const link = await fs.realpath(path.join(candidate, ".devcenter")).catch(() => undefined);
-    if (link && link === target) {
-      return candidate;
+/** A project's checkout is the folder whose .devcenter link resolves to its sidecar. */
+async function checkoutsBySidecar(checkouts: string[]): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  await Promise.all(checkouts.map(async (checkout) => {
+    const link = await fs.realpath(path.join(checkout, ".devcenter")).catch(() => undefined);
+    if (link) {
+      found.set(link, checkout);
     }
-  }
-  return undefined;
+  }));
+  return found;
 }
 
-export async function collectWork(home: string, checkoutRoots: string[]): Promise<WorkResponse> {
+export async function collectWork(home: string, checkouts: string[]): Promise<WorkResponse> {
   const projectsRoot = path.join(home, "projects");
   const warnings: string[] = [];
   const entries = await fs.readdir(projectsRoot, { withFileTypes: true }).catch(() => {
@@ -127,16 +127,17 @@ export async function collectWork(home: string, checkoutRoots: string[]): Promis
     return [];
   });
 
+  const linked = await checkoutsBySidecar(checkouts);
   let ticketsIncomplete = warnings.length > 0;
   const projects = await Promise.all(
     entries
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
       .map(async (entry): Promise<WorkProject> => {
         const sidecar = path.join(projectsRoot, entry.name);
-        const [metadata, tasks, checkout] = await Promise.all([
+        const [metadata, tasks, target] = await Promise.all([
           readMetadata(sidecar),
           readTasks(sidecar),
-          findCheckout(entry.name, sidecar, checkoutRoots)
+          fs.realpath(path.join(sidecar, ".devcenter")).catch(() => undefined)
         ]);
         if (tasks.parseError) ticketsIncomplete = true;
         for (const [file, parseError] of [
@@ -151,7 +152,7 @@ export async function collectWork(home: string, checkoutRoots: string[]): Promis
           id: entry.name,
           name: entry.name,
           path: sidecar,
-          checkout,
+          checkout: target && linked.get(target),
           summary: metadata.metadata.summary,
           focus: metadata.metadata.current_focus,
           tasks: tasks.tasks

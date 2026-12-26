@@ -6,6 +6,7 @@ import { after, describe, it } from "node:test";
 import YAML from "yaml";
 import { deleteProjectTask, updateProjectTask } from "./devcenter";
 import { addTask, describeTask } from "./memory";
+import { discoverProjects } from "./discovery";
 import { collectWork, readThreads, saveThread } from "./work";
 
 const tempRoots: string[] = [];
@@ -34,14 +35,15 @@ describe("collectWork", () => {
     const home = await makeHome({ alpha: [{ id: "A-1", title: "One", what: "Do one." }], beta: [] });
     const scan = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-scan-"));
     tempRoots.push(scan);
-    await fs.mkdir(path.join(scan, "alpha"));
-    await fs.symlink(path.join(home, "projects", "alpha", ".devcenter"), path.join(scan, "alpha", ".devcenter"));
+    const alpha = path.join(scan, "company", "alpha");
+    await fs.mkdir(path.join(alpha, ".git"), { recursive: true });
+    await fs.symlink(path.join(home, "projects", "alpha", ".devcenter"), path.join(alpha, ".devcenter"));
     await fs.mkdir(path.join(scan, "beta"));
 
-    const work = await collectWork(home, [scan]);
+    const work = await collectWork(home, (await discoverProjects(scan, 3)).map((project) => project.path));
 
     assert.deepEqual(work.projects.map((project) => project.name), ["alpha", "beta"]);
-    assert.equal(work.projects[0].checkout, path.join(scan, "alpha"));
+    assert.equal(work.projects[0].checkout, alpha);
     assert.equal(work.projects[1].checkout, undefined);
     assert.equal(work.projects[0].tasks[0].what, "Do one.");
     assert.deepEqual(work.threads, []);
