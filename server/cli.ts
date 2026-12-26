@@ -173,8 +173,19 @@ async function runTaskCommand(args: string[]): Promise<SidecarResult> {
       }
       return deleteTask(".", id);
     }
-    case "sweep":
-      return sweepBacklogToInbox(".", { all: rest.includes("--all"), dryRun: rest.includes("--dry-run") });
+    case "sweep": {
+      const options = { all: false, dryRun: false };
+      for (const arg of rest) {
+        if (arg === "--all") {
+          options.all = true;
+        } else if (arg === "--dry-run") {
+          options.dryRun = true;
+        } else {
+          throw new Error(`Unexpected argument ${JSON.stringify(arg)}. Usage: devcenter task sweep [--all] [--dry-run]`);
+        }
+      }
+      return sweepBacklogToInbox(".", options);
+    }
     default:
       throw new Error(`Unknown task subcommand: ${subcommand}`);
   }
