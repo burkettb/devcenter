@@ -10,6 +10,7 @@ import type {
   TaskCounts,
   TaskStatus
 } from "../types";
+import { hasUnpushedCommits, otherAheadBranches } from "./unpushed";
 
 export type BadgeTone = "neutral" | "info" | "success" | "warning" | "danger";
 export type TagHue = "blue" | "teal" | "violet" | "amber" | "rose";
@@ -298,7 +299,7 @@ export function projectMatchesDashboardFilter(project: ProjectSummary, filter: D
     case "noRemote":
       return project.git.isRepo && project.git.remoteCount === 0;
     case "unpushed":
-      return (project.git.ahead ?? 0) > 0;
+      return hasUnpushedCommits(project.git);
     case "hasStashes":
       return project.git.stashCount > 0;
     case "hasWorktrees":
@@ -325,6 +326,12 @@ export function dashboardSignals(project: ProjectSummary): string[] {
 
   if ((project.git.behind ?? 0) > 0) {
     signals.push(`behind ${project.git.behind}`);
+  }
+
+  const [first, ...rest] = otherAheadBranches(project.git);
+  if (first) {
+    const more = rest.length ? ` (${rest.length} more)` : "";
+    signals.push(`${first.name} ahead ${first.ahead}${more}`);
   }
 
   if (project.git.stashCount > 0) {
