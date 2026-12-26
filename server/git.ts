@@ -39,7 +39,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
     maxBuffer: 1024 * 1024
   });
 
-  return stdout.trim();
+  // Porcelain status uses a leading space for an unchanged index.
+  return args.includes("-z") ? stdout : stdout.trim();
 }
 
 async function gitOptional(cwd: string, args: string[]): Promise<string | undefined> {

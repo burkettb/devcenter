@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { promisify } from "node:util";
 import {
+  collectGitState,
   parseAheadBehind,
   parseBranchCommits,
   parseDirtyFiles,
@@ -10,6 +16,46 @@ import {
   parseStashes,
   parseWorktrees
 } from "./git";
+
+async function makeGitRepo(t: TestContext, files: string[]) {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-git-"));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const run = promisify(execFile);
+  const git = (...args: string[]) => run("git", args, { cwd });
+  await git("init");
+  await git("config", "core.hooksPath", ".git/no-hooks");
+  for (const file of files) {
+    await fs.writeFile(path.join(cwd, file), file);
+  }
+  await git("add", "-f", "--", ...files);
+  await git("-c", "user.name=DevCenter Test", "-c", "user.email=test@example.com", "commit", "-m", "init");
+  return { cwd, git };
+}
+
+test("collectGitState counts a single unstaged edit to a one-character path", async (t) => {
+  const { cwd } = await makeGitRepo(t, ["x"]);
+  await fs.writeFile(path.join(cwd, "x"), "changed");
+
+  const state = await collectGitState(cwd);
+  assert.equal(state.dirty, true);
+  assert.equal(state.uncommittedCount, 1);
+  assert.equal(state.untrackedCount, 0);
+  assert.deepEqual(state.dirtyFiles, [{ status: " M", path: "x" }]);
+});
+
+test("collectGitState preserves the first unstaged path and both sides of a staged rename", async (t) => {
+  const file = " notes from today.txt ";
+  const { cwd, git } = await makeGitRepo(t, [file, "old name"]);
+  await git("config", "status.renames", "true");
+  await fs.writeFile(path.join(cwd, file), "changed");
+  await git("mv", "old name", "new name");
+
+  const state = await collectGitState(cwd);
+  assert.deepEqual(state.dirtyFiles, [
+    { status: " M", path: file },
+    { status: "R ", path: "new name", originalPath: "old name" }
+  ]);
+});
 
 test("parseLocalBranches includes upstream tracking and last commit dates", () => {
   const originalDateNow = Date.now;
