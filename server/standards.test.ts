@@ -32,7 +32,7 @@ async function makeHome(root: string): Promise<string> {
   return makeGitRepo(root, "Home DevCenter");
 }
 
-function withEnv(overrides: Record<string, string | undefined>, run: () => Promise<void>): Promise<void> {
+function withEnv<T>(overrides: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
   const saved = new Map<string, string | undefined>();
   for (const key of Object.keys(overrides)) {
     saved.set(key, process.env[key]);
@@ -200,6 +200,313 @@ test("ensure restores links for a known project and reports open tasks", async (
   const settled = await ensureSidecar(project, home);
   assert.equal(settled.messages.some((message) => /restored sidecar links/.test(message)), false);
   assert.match(settled.messages[0], /"Known" attached/);
+});
+
+async function makeProjectWithLocalInstructions(instructions: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-ensure-"));
+  const home = await makeHome(root);
+  const project = await makeGitRepo(root, "Known");
+  const { storagePath } = await attachSidecar(project, home);
+  const local = path.join(project, "AGENTS.md");
+  const stored = path.join(storagePath, "AGENTS.md");
+  const backups = path.join(await fs.realpath(root), ".devcenter-backups");
+  const ensure = () => withEnv({ HOME: root }, () => ensureSidecar(project, home));
+  await fs.writeFile(stored, "Home rules\n");
+  await fs.unlink(local);
+  await fs.writeFile(local, instructions);
+  return { root, home, project, local, stored, backups, ensure };
+}
+
+test("ensure keeps conflicting instructions private across sync staging, reruns and later conflicts", async () => {
+  const { home, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const paths = ["--", "projects", "standards"];
+  await git(home, ["add", ...paths]);
+  const result = await ensure();
+  const entries = await fs.readdir(backups);
+  assert.equal(entries.length, 1);
+  const first = path.join(backups, entries[0], "AGENTS.md");
+  assert.equal((await fs.stat(backups)).mode & 0o077, 0);
+  assert.equal(await fs.readFile(first, "utf8"), "Local rules\n");
+  assert.ok(result.warnings.some((warning) => warning.includes(first)));
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.equal(await fs.realpath(local), await fs.realpath(stored));
+
+  const rerun = await ensure();
+  assert.deepEqual(rerun.warnings, []);
+  assert.deepEqual(await fs.readdir(backups), entries);
+
+  await fs.unlink(local);
+  await fs.writeFile(local, "New local rules\n");
+  await ensure();
+  const later = (await fs.readdir(backups)).filter((entry) => entry !== entries[0]);
+  assert.equal(later.length, 1);
+  assert.equal(await fs.readFile(path.join(backups, later[0], "AGENTS.md"), "utf8"), "New local rules\n");
+  assert.equal(await fs.readFile(first, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.equal(await git(home, ["ls-files", "--others", ...paths]), "");
+  const before = await git(home, ["write-tree"]);
+  await git(home, ["add", ...paths]);
+  assert.equal(await git(home, ["write-tree"]), before);
+});
+
+test("ensure reports the backup path when invalid standards prevent linking", async () => {
+  const { home, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  await fs.writeFile(path.join(home, "standards", "global.yaml"), "invalid: [");
+
+  const failure = await ensure().catch((error: unknown) => error);
+  assert.ok(failure instanceof Error);
+  assert.match(failure.message, /Unparseable YAML/);
+  const [entry] = await fs.readdir(backups);
+  const backup = path.join(backups, entry, "AGENTS.md");
+  assert.equal(await fs.readFile(backup, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.ok(failure.message.includes(backup));
+});
+
+test("ensure preserves both copies when the backup directory is a symlink", async () => {
+  const { root, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const elsewhere = path.join(root, "elsewhere");
+  await fs.mkdir(elsewhere);
+  await fs.symlink(elsewhere, backups, "dir");
+
+  await assert.rejects(ensure(), /Expected a private backup directory/);
+  assert.deepEqual(await fs.readdir(elsewhere), []);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
+test("ensure refuses to save displaced instructions inside a Git worktree", async () => {
+  const { home, project, local, stored } = await makeProjectWithLocalInstructions("Local rules\n");
+  await withEnv({ HOME: path.join(home, "projects") }, async () => {
+    await assert.rejects(ensureSidecar(project, home), /outside Git worktrees/);
+  });
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
+test("ensure rejects a stored .devcenter link back to local memory before changing either file", async () => {
+  const { project, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const target = path.join(path.dirname(stored), ".devcenter");
+  await fs.unlink(memory);
+  await fs.rename(target, memory);
+  await fs.symlink(memory, target, "dir");
+  const context = path.join(memory, "context.md");
+  await fs.writeFile(context, "Local context\n");
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(context, "utf8"), "Local context\n");
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.equal(await fs.readlink(target), memory);
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
+});
+
+test("ensure rejects a reverse context link before removing local memory or instructions", async () => {
+  const { project, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const context = path.join(memory, "context.md");
+  const target = path.join(path.dirname(stored), ".devcenter", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(memory);
+  await fs.writeFile(context, "Local context\n");
+  await fs.unlink(target);
+  const reverse = path.relative(path.dirname(target), context);
+  await fs.symlink(reverse, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(context, "utf8"), "Local context\n");
+  assert.equal(await fs.readlink(target), reverse);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
+
+  await fs.unlink(context);
+  await fs.symlink(target, context);
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readlink(context), target);
+  assert.equal(await fs.readlink(target), reverse);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+});
+
+test("ensure refuses an indirect reverse link to nested context before it becomes cyclic", async () => {
+  const { root, project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const context = path.join(memory, "notes", "context.md");
+  const target = path.join(path.dirname(stored), ".devcenter", "notes", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(path.dirname(target));
+  const alias = path.join(root, "alias");
+  await fs.symlink(context, alias);
+  await fs.symlink(alias, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  await assert.rejects(fs.lstat(memory), /ENOENT/);
+
+  await fs.mkdir(path.dirname(context), { recursive: true });
+  await fs.writeFile(context, "Nested context\n");
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(target, "utf8"), "Nested context\n");
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+});
+
+test("ensure rejects dangling reverse links through directory aliases", async () => {
+  const { root, project, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const target = path.join(path.dirname(stored), ".devcenter", "notes", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(path.dirname(target));
+  const alias = path.join(root, "alias");
+  await fs.symlink(project, alias, "dir");
+  const reverse = path.join(alias, ".devcenter", "notes", "context.md");
+  await fs.symlink(reverse, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  await assert.rejects(fs.lstat(memory), /ENOENT/);
+  assert.equal(await fs.readlink(target), reverse);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
+
+  // The alias itself can also point to the not-yet-installed directory.
+  await fs.unlink(alias);
+  await fs.symlink(memory, alias, "dir");
+  await fs.unlink(target);
+  await fs.symlink(path.join(alias, "notes", "context.md"), target);
+  await assert.rejects(ensure(), /links back to the checkout/);
+  await assert.rejects(fs.lstat(memory), /ENOENT/);
+});
+
+test("ensure distinguishes a directory alias into local memory from an unrelated link", async () => {
+  const { root, project, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const target = path.join(path.dirname(stored), ".devcenter", "context.md");
+  const alias = path.join(root, "alias");
+  await fs.unlink(memory);
+  await fs.mkdir(path.join(memory, "notes"), { recursive: true });
+  await fs.writeFile(path.join(memory, "context.md"), "Local context\n");
+  await fs.symlink(path.join(memory, "notes"), alias, "dir");
+  await fs.unlink(target);
+  await fs.symlink(`${alias}/../context.md`, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(target, "utf8"), "Local context\n");
+
+  await fs.unlink(alias);
+  await fs.mkdir(alias);
+  await fs.writeFile(path.join(root, "context.md"), "Shared context\n");
+  await fs.unlink(path.join(memory, "context.md"));
+  assert.equal((await ensure()).exitCode, 0);
+  assert.equal(await fs.readFile(path.join(memory, "context.md"), "utf8"), "Shared context\n");
+});
+
+for (const missing of ["stored", "local"] as const) {
+  test(`ensure preserves instructions linked into local context when ${missing} AGENTS.md is missing`, async () => {
+    const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+    const memory = path.join(project, ".devcenter");
+    const context = path.join(memory, "context.md");
+    const link = missing === "stored" ? local : stored;
+    await fs.unlink(memory);
+    await fs.mkdir(memory);
+    await fs.rename(local, context);
+    await fs.unlink(stored);
+    await fs.symlink(context, link);
+
+    await assert.rejects(ensure(), /local AGENTS.md|links back to the checkout/);
+    assert.equal(await fs.readlink(link), context);
+    assert.equal(await fs.readFile(context, "utf8"), "Local rules\n");
+    await assert.rejects(fs.lstat(missing === "stored" ? stored : local), /ENOENT/);
+  });
+}
+
+test("ensure preserves instructions linked to local context through a stored reverse link", async () => {
+  const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const context = path.join(memory, "context.md");
+  const reverse = path.join(path.dirname(stored), ".devcenter", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(memory);
+  await fs.rename(local, context);
+  await fs.symlink(".devcenter/context.md", local);
+  await fs.unlink(reverse);
+  await fs.symlink(context, reverse);
+
+  await assert.rejects(ensure(), /local AGENTS.md/);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.equal(await fs.readlink(reverse), context);
+});
+
+test("ensure preserves an instruction link that passes through local memory", async () => {
+  const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  await fs.unlink(memory);
+  await fs.mkdir(memory);
+  await fs.rename(local, path.join(project, "private.md"));
+  await fs.symlink("../private.md", path.join(memory, "context.md"));
+  await fs.symlink(".devcenter/context.md", local);
+
+  await assert.rejects(ensure(), /local AGENTS.md/);
+  assert.equal(await fs.readlink(local), ".devcenter/context.md");
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
+test("ensure refuses to stage local instructions through a nested hard link", async () => {
+  const { home, project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  await fs.unlink(memory);
+  await fs.mkdir(path.join(memory, "nested"), { recursive: true });
+  await fs.link(local, path.join(memory, "nested", "rules.md"));
+  const paths = ["--", "projects", "standards"];
+  await git(home, ["add", ...paths]);
+  const before = await git(home, ["write-tree"]);
+
+  await assert.rejects(ensure(), /local AGENTS.md/);
+  await git(home, ["add", ...paths]);
+  assert.equal(await git(home, ["write-tree"]), before);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
+test("ensure refuses to absorb the checkout into itself through a home directory link", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-ensure-"));
+  const home = await makeHome(root);
+  const project = await makeGitRepo(root, "Known");
+  await fs.mkdir(path.join(home, "projects"));
+  await fs.symlink(project, path.join(home, "projects", "Known"), "dir");
+  await fs.mkdir(path.join(project, ".devcenter"));
+  const context = path.join(project, ".devcenter", "context.md");
+  const local = path.join(project, "AGENTS.md");
+  await fs.writeFile(context, "Local context\n");
+  await fs.writeFile(local, "Local rules\n");
+
+  await assert.rejects(ensureSidecar(project, home), /same directory/);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(context, "utf8"), "Local context\n");
+});
+
+test("ensure refuses to turn a home link back to the local instructions into a loop", async () => {
+  const { local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  await fs.unlink(stored);
+  await fs.symlink(local, stored);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readlink(stored), local);
+});
+
+test("ensure skips backups for identical instructions and leaves unrelated links alone", async () => {
+  const { local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Home rules\n");
+  const result = await ensure();
+  assert.deepEqual(result.warnings, []);
+  assert.equal(await fs.realpath(local), await fs.realpath(stored));
+
+  await fs.unlink(local);
+  await fs.symlink("README.md", local);
+  const unexpected = await ensure();
+  assert.match(unexpected.warnings.join("\n"), /unexpected target/);
+  assert.equal(await fs.readlink(local), "README.md");
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
 });
 
 test("ensure prints project standards and context with a pointer to global standards", async () => {

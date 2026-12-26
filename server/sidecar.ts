@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
@@ -497,14 +498,152 @@ async function readIgnoredPaths(projectPath: string): Promise<Record<(typeof loc
   return status;
 }
 
-async function backupLocalMemory(context: SidecarContext, localPath: string, label: string, messages: string[]): Promise<void> {
-  const backupRoot = path.join(context.storagePath, ".backups", new Date().toISOString().replace(/[:.]/g, "-"));
-  await fs.mkdir(backupRoot, { recursive: true });
-  await fs.cp(localPath, path.join(backupRoot, label), { recursive: true, dereference: false });
-  messages.push(`backed up ${label} to ${path.relative(context.devcenterRoot, backupRoot)}`);
+async function backupLocalMemory(localPath: string, label: string, messages: string[]): Promise<string> {
+  // Sync stages the entire projects tree. Displaced files must stay local.
+  const backups = path.join(await fs.realpath(os.homedir()), ".devcenter-backups");
+  await fs.mkdir(backups, { recursive: true, mode: 0o700 });
+  const stats = await fs.lstat(backups);
+  if (!stats.isDirectory() || (stats.mode & 0o077) !== 0) {
+    throw new Error(`Expected a private backup directory at ${backups}`);
+  }
+  for (let dir = backups; ; dir = path.dirname(dir)) {
+    if (await lstatOptional(path.join(dir, ".git"))) {
+      throw new Error(`Backup directory must be outside Git worktrees: ${backups}`);
+    }
+    if (dir === path.dirname(dir)) {
+      break;
+    }
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupRoot = await fs.mkdtemp(path.join(backups, `${timestamp}-`));
+  const destination = path.join(backupRoot, label);
+  await fs.cp(localPath, destination, { recursive: true, dereference: false, force: false, errorOnExist: true });
+  messages.push(`backed up ${label} to ${destination}`);
+  return destination;
+}
+
+// Follow directory aliases before resolving "..". Even if the last few
+// components don't exist yet, installing the checkout link can create a cycle.
+async function checkLinkTargets(file: string, check: (target: string) => void): Promise<void> {
+  if (!(await lstatOptional(file))?.isSymbolicLink()) {
+    return;
+  }
+
+  const active = new Set<string>();
+  async function follow(link: string): Promise<string> {
+    if (active.has(link)) {
+      throw new Error(`Cyclic link at ${file}.`);
+    }
+    active.add(link);
+    const target = await fs.readlink(link);
+    const root = path.parse(target).root;
+    let current = root || path.dirname(link);
+    for (const part of target.slice(root.length).split(path.sep)) {
+      current = path.resolve(current, part);
+      check(current);
+      if ((await lstatOptional(current))?.isSymbolicLink()) {
+        current = await follow(current);
+      }
+    }
+    active.delete(link);
+    return current;
+  }
+
+  await follow(path.join(await fs.realpath(path.dirname(file)), path.basename(file)));
+}
+
+// Absorbing a real .devcenter can remove the target of an AGENTS.md symlink
+// or copy a second hard link to the same instructions into synced memory.
+async function checkInstructionLinks(context: SidecarContext, localMemory: string): Promise<void> {
+  const local = path.join(context.projectPath, "AGENTS.md");
+  const entry = await lstatOptional(local);
+  if (!entry || (!entry.isSymbolicLink() && entry.nlink === 1)) {
+    return;
+  }
+
+  await checkLinkTargets(local, (target) => {
+    if (target === localMemory || target.startsWith(localMemory + path.sep)) {
+      throw new Error(`Cannot absorb .devcenter because local AGENTS.md links through ${target}.`);
+    }
+  });
+
+  const instructions = await fs.stat(local).catch((error) => {
+    if (!isNotFound(error)) {
+      throw error;
+    }
+  });
+  if (!instructions?.isFile()) {
+    return;
+  }
+  const { dev, ino } = instructions;
+
+  async function checkDirectory(directory: string): Promise<void> {
+    for (const name of await fs.readdir(directory)) {
+      const file = path.join(directory, name);
+      const stats = await fs.lstat(file);
+      if (stats.isDirectory()) {
+        await checkDirectory(file);
+      } else if (stats.dev === dev && stats.ino === ino) {
+        throw new Error(`Cannot absorb .devcenter because ${file} contains the local AGENTS.md instructions.`);
+      }
+    }
+  }
+  await checkDirectory(localMemory);
+}
+
+// A stored link can look like an existing copy until its local target is
+// removed. Relinking the checkout then turns that same link into a cycle.
+async function checkStoredLinks(context: SidecarContext, checkout: string): Promise<void> {
+  const directory = context.devcenterTarget;
+  const memory = path.join(checkout, ".devcenter");
+  const agents = path.join(checkout, "AGENTS.md");
+  const isLocal = (target: string) => target === agents || target === memory || target.startsWith(memory + path.sep);
+
+  async function checkLink(file: string): Promise<void> {
+    await checkLinkTargets(file, (target) => {
+      if (isLocal(target)) {
+        throw new Error(`Stored file ${file} links back to the checkout at ${target}.`);
+      }
+    });
+  }
+
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        await checkLink(file);
+      } else if (entry.isDirectory()) {
+        await walk(file);
+      }
+    }
+  }
+
+  await checkLink(context.agentsTarget);
+  if (!(await lstatOptional(directory))) {
+    return;
+  }
+
+  // Installing a checkout link can turn even a dangling nested link into a
+  // cycle. On an already linked checkout only check the session context.
+  await checkLink(directory);
+  if (await isExpectedSymlink(memory, directory)) {
+    await checkLink(path.join(directory, "context.md"));
+  } else {
+    await walk(directory);
+  }
 }
 
 async function absorbExistingMemory(context: SidecarContext, backup: boolean, messages: string[], warnings: string[]): Promise<void> {
+  const [checkout, storage] = await Promise.all([fs.realpath(context.projectPath), fs.realpath(context.storagePath)]);
+  if (checkout === storage) {
+    throw new Error("The checkout and sidecar storage resolve to the same directory.");
+  }
+  // Check before absorbing AGENTS.md or removing the directory behind the link.
+  const localMemory = path.join(context.projectPath, ".devcenter");
+  if ((await lstatOptional(localMemory))?.isDirectory()) {
+    await checkInstructionLinks(context, localMemory);
+  }
+  await checkStoredLinks(context, checkout);
   const tracked = await trackedMemoryPaths(context.projectPath);
 
   for (const localName of localMemoryPaths) {
@@ -536,11 +675,24 @@ async function absorbExistingMemory(context: SidecarContext, backup: boolean, me
     }
 
     await copyMissing(localPath, targetPath);
-    if (backup) {
-      await backupLocalMemory(context, localPath, localName, messages);
+    let conflict = false;
+    if (localName === "AGENTS.md") {
+      if (!stats.isFile() || !(await fs.lstat(targetPath)).isFile()) {
+        throw new Error("Cannot replace AGENTS.md unless both copies are regular files.");
+      }
+      const [local, stored] = await Promise.all([fs.readFile(localPath), fs.readFile(targetPath)]);
+      conflict = !local.equals(stored);
+    }
+    if (backup || conflict) {
+      const location = await backupLocalMemory(localPath, localName, messages);
+      if (conflict) {
+        warnings.push(`Kept the home AGENTS.md and backed up the different local copy to ${location}.`);
+      }
     }
     await fs.rm(localPath, { recursive: true, force: true });
-    messages.push(`moved ${localName} into ${path.relative(context.devcenterRoot, targetPath)}`);
+    if (!conflict) {
+      messages.push(`moved ${localName} into ${path.relative(context.devcenterRoot, targetPath)}`);
+    }
   }
 }
 
@@ -616,10 +768,24 @@ async function repairSymlinkAfterBackup(
   }
 
   await copyMissing(localPath, targetPath);
-  await backupLocalMemory(context, localPath, localName, messages);
+  await backupLocalMemory(localPath, localName, messages);
   await fs.rm(localPath, { recursive: true, force: true });
   await fs.symlink(targetPath, localPath, type);
   messages.push(`repaired ${localName} symlink`);
+}
+
+// The CLI prints only the error on failure. Keep recovery paths visible even
+// when a later step fails after the local file has already been removed.
+async function withSidecarWarnings<T>(warnings: string[], run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (!warnings.length) {
+      throw error;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error([message, ...warnings].join("\n"), { cause: error });
+  }
 }
 
 export async function attachSidecar(projectPathInput = ".", devcenterRootInput?: string): Promise<SidecarResult> {
@@ -633,12 +799,14 @@ export async function attachSidecar(projectPathInput = ".", devcenterRootInput?:
   }
 
   await fs.mkdir(context.storagePath, { recursive: true });
-  await absorbExistingMemory(context, false, messages, warnings);
-  await ensureDefaultSidecarFiles(context, messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, "AGENTS.md"), context.agentsTarget, "file", messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, ".devcenter"), context.devcenterTarget, "dir", messages, warnings);
-  await ensureExcludeEntries(context.projectPath, messages);
+  await withSidecarWarnings(warnings, async () => {
+    await absorbExistingMemory(context, false, messages, warnings);
+    await ensureDefaultSidecarFiles(context, messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, "AGENTS.md"), context.agentsTarget, "file", messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, ".devcenter"), context.devcenterTarget, "dir", messages, warnings);
+    await ensureExcludeEntries(context.projectPath, messages);
+  });
 
   return {
     projectName: context.projectName,
@@ -770,12 +938,14 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
   const warnings: string[] = [];
 
   await fs.mkdir(context.storagePath, { recursive: true });
-  await absorbExistingMemory(context, true, messages, warnings);
-  await ensureDefaultSidecarFiles(context, messages, warnings);
-  await repairSymlinkAfterBackup(context, "AGENTS.md", context.agentsTarget, "file", messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
-  await repairSymlinkAfterBackup(context, ".devcenter", context.devcenterTarget, "dir", messages, warnings);
-  await ensureExcludeEntries(context.projectPath, messages);
+  await withSidecarWarnings(warnings, async () => {
+    await absorbExistingMemory(context, true, messages, warnings);
+    await ensureDefaultSidecarFiles(context, messages, warnings);
+    await repairSymlinkAfterBackup(context, "AGENTS.md", context.agentsTarget, "file", messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
+    await repairSymlinkAfterBackup(context, ".devcenter", context.devcenterTarget, "dir", messages, warnings);
+    await ensureExcludeEntries(context.projectPath, messages);
+  });
 
   return {
     projectName: context.projectName,
@@ -995,16 +1165,18 @@ export async function ensureSidecar(projectPathInput = ".", devcenterRootInput?:
   }
 
   const attach = await attachSidecar(projectPathInput, devcenterRootInput);
-  const didWork = attach.messages.some((message) => /^(linked|created|moved|repaired|replaced|refreshed)/.test(message));
-  const openTasks = await countOpenTasks(context.devcenterTarget);
-  const taskSummary = openTasks === undefined ? "" : ` — ${openTasks} open task${openTasks === 1 ? "" : "s"}`;
-  const messages = [
-    ...(didWork ? [`DevCenter: restored sidecar links for "${context.projectName}".`] : []),
-    `DevCenter: "${context.projectName}" attached${taskSummary}.`,
-    ...(await sessionBriefing(context.devcenterTarget))
-  ];
+  return withSidecarWarnings(attach.warnings, async () => {
+    const didWork = attach.messages.some((message) => /^(linked|created|moved|repaired|replaced|refreshed)/.test(message));
+    const openTasks = await countOpenTasks(context.devcenterTarget);
+    const taskSummary = openTasks === undefined ? "" : ` — ${openTasks} open task${openTasks === 1 ? "" : "s"}`;
+    const messages = [
+      ...(didWork ? [`DevCenter: restored sidecar links for "${context.projectName}".`] : []),
+      `DevCenter: "${context.projectName}" attached${taskSummary}.`,
+      ...(await sessionBriefing(context.devcenterTarget))
+    ];
 
-  return { ...attach, messages };
+    return { ...attach, messages };
+  });
 }
 
 // Session-start hooks cap injected output (Claude Code: 10,000 characters), so
