@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dashboardSignals, dirtyWorktreeCount, projectMatchesDashboardFilter, repoStateTone } from "../src/lib/format";
+import { buildBranchMapRows, dashboardSignals, dirtyWorktreeCount, projectMatchesDashboardFilter, repoStateTone } from "../src/lib/format";
 import { defaultStandards } from "./config";
 import { collectProject } from "./devcenter";
 import { collapseSharedSidecars, discoverProjects, withExtraProjects } from "./discovery";
@@ -145,10 +145,25 @@ test("Projects reports changes only in discovered worktrees sharing the selected
   const projects = await collapseSharedSidecars(await discoverProjects(root, 2));
   assert.deepEqual(projects.map((project) => project.path), [main]);
   const [project] = projects;
-  const scan = () => collectProject(project.path, root, defaultStandards, project.isRepo, project.siblingPaths);
+  const scan = (selected = project) =>
+    collectProject(selected.path, root, defaultStandards, selected.isRepo, selected.siblingPaths);
   const clean = await scan();
   assert.equal(projectMatchesDashboardFilter(clean, "clean"), true);
   assert.equal(projectMatchesDashboardFilter(clean, "dirty"), false);
+
+  // Git can exit successfully with no changes and a warning about an unreadable directory.
+  for (const checkout of [main, sibling]) {
+    const blocked = path.join(checkout, "blocked");
+    await mkdirp(blocked);
+    await fs.writeFile(path.join(blocked, "hidden"), "new work");
+    await fs.chmod(blocked, 0);
+    try {
+      assert.equal(projectMatchesDashboardFilter(await scan(), "clean"), false);
+    } finally {
+      await fs.chmod(blocked, 0o755);
+      await fs.rm(blocked, { recursive: true });
+    }
+  }
 
   await fs.writeFile(path.join(sibling, "untracked"), "new work");
   const changed = await scan();
@@ -162,6 +177,21 @@ test("Projects reports changes only in discovered worktrees sharing the selected
   assert.deepEqual(changed.git.dirtyFiles, []);
   assert.equal(changed.git.uncommittedCount, 0);
   assert.equal(changed.git.untrackedCount, 0);
+
+  // A linked checkout can point at its administrative directory with a symlink.
+  const marker = path.join(sibling, ".git");
+  const admin = git("-C", sibling, "rev-parse", "--absolute-git-dir");
+  await fs.rename(marker, path.join(base, "gitfile"));
+  await fs.symlink(admin, marker);
+  const [linkedProject] = await collapseSharedSidecars(await discoverProjects(root, 2));
+  assert.ok(linkedProject.siblingPaths?.includes(sibling));
+  assert.equal(repoStateTone(await scan(linkedProject)).label, "Dirty worktree");
+  await fs.unlink(marker);
+  await fs.symlink(path.join(base, "missing"), marker);
+  const [brokenProject] = await collapseSharedSidecars(await discoverProjects(root, 2));
+  assert.equal(repoStateTone(await scan(brokenProject)).label, "Unknown");
+  await fs.unlink(marker);
+  await fs.rename(path.join(base, "gitfile"), marker);
 
   // The display limit must not hide a discovered sibling behind unrelated entries.
   const registry = Array.from({ length: 50 }, (_, index) => `worktree ${base}/other-${index}`);
@@ -180,6 +210,7 @@ test("Projects reports changes only in discovered worktrees sharing the selected
     assert.equal(projectMatchesDashboardFilter(unavailable, "clean"), false);
     assert.equal(projectMatchesDashboardFilter(unavailable, "dirty"), false);
     assert.ok(dashboardSignals(unavailable).includes("worktree status unknown"));
+    assert.ok(!buildBranchMapRows(unavailable).some((row) => row.worktreePath === sibling));
   }
 
   // The old spelling can still resolve on case-insensitive filesystems.
@@ -217,7 +248,8 @@ test("Projects reports changes only in discovered worktrees sharing the selected
   assert.equal(repoStateTone(unknown).label, "Unknown");
   assert.equal(projectMatchesDashboardFilter(unknown, "clean"), false);
   assert.equal(projectMatchesDashboardFilter(unknown, "dirty"), false);
-  assert.ok(dashboardSignals(unknown).includes("feature/search status unknown"));
+  assert.ok(dashboardSignals(unknown).includes("worktree status unknown"));
+  assert.ok(!buildBranchMapRows(unknown).some((row) => row.worktreePath === sibling));
 
   await fs.writeFile(path.join(main, "local"), "local work");
   const local = await scan();

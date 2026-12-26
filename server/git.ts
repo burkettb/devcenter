@@ -28,8 +28,8 @@ const GIT_DETAIL_LIMITS = {
   branchCommits: 30
 };
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync(GIT_BIN, args, {
+function runGit(cwd: string, args: string[]) {
+  return execFileAsync(GIT_BIN, args, {
     cwd,
     env: {
       ...process.env,
@@ -40,6 +40,10 @@ async function git(cwd: string, args: string[]): Promise<string> {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 1024 * 1024
   });
+}
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await runGit(cwd, args);
   // A separate Git directory can end in whitespace. Strip only Git's line ending.
   if (args.at(-1) === "--git-common-dir") return stdout.replace(/\n$/, "");
 
@@ -382,9 +386,24 @@ function uniqueRemoteCount(value?: string): number {
   return new Set(lines(value).map((line) => line.split(/\s+/)[0]).filter(Boolean)).size;
 }
 
-// Empty output is clean. gitOptional would conflate it with a failed command.
-function readStatus(repoPath: string): Promise<string | undefined> {
-  return git(repoPath, ["status", "--porcelain=v1", "-z"]).catch(() => undefined);
+// Git can exit zero with a warning when it couldn't scan a directory or submodule.
+async function readStatus(repoPath: string): Promise<string | undefined> {
+  const result = await runGit(repoPath, ["status", "--porcelain=v1", "-z"]).catch(() => undefined);
+  if (!result || (!result.stdout && result.stderr)) return undefined;
+  return result.stdout;
+}
+
+// Verify the branch and commit from the same Git command that read the changes.
+// A different checkout may now occupy the path we verified before running status.
+export function parseSiblingStatus(tree: GitWorktree, stdout: string, stderr: string): GitWorktree["siblingStatus"] {
+  const records = stdout.split("\0").filter(Boolean);
+  const firstChange = records.findIndex((record) => !record.startsWith("# "));
+  const headers = firstChange < 0 ? records : records.slice(0, firstChange);
+  if (!headers.includes(`# branch.oid ${tree.head}`) || !headers.includes(`# branch.head ${tree.branch ?? "(detached)"}`)) {
+    return undefined;
+  }
+  if (firstChange >= 0) return "dirty";
+  return stderr ? "unknown" : "clean";
 }
 
 // A case-only rename can leave Git reporting two spellings of the same directory.
@@ -451,18 +470,27 @@ export async function collectWorktrees(repoPath: string, siblingPaths: string[],
         worktreeListUnavailable = true;
         return;
       }
-      const status = await readStatus(dir);
-      tree.siblingStatus = status === undefined ? "unknown" : status ? "dirty" : "clean";
+      const status = await runGit(dir, ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z"]).catch(
+        () => undefined
+      );
+      if (status) tree.siblingStatus = parseSiblingStatus(tree, status.stdout, status.stderr);
+      if (!tree.siblingStatus) worktreeListUnavailable = true;
     })
   );
 
+  // Don't attach an unverified registration to a branch in the branch map.
+  const worktrees = registered.flatMap((tree) => {
+    if (!candidates.has(tree.path) || tree.siblingStatus) return [tree];
+    return matches.delete(tree.path) ? [{ path: tree.path }] : [];
+  });
+
   // Apply the display cap after matching. Keep the current checkout and
   // checked siblings ahead of unrelated registry entries when space is tight.
-  if (registered.length > limit) {
+  if (worktrees.length > limit) {
     const priority = (tree: GitWorktree) => tree.path === current ? 2 : tree.siblingStatus ? 1 : 0;
-    registered.sort((a, b) => priority(b) - priority(a));
+    worktrees.sort((a, b) => priority(b) - priority(a));
   }
-  return { worktrees: registered.slice(0, limit), worktreeListUnavailable };
+  return { worktrees: worktrees.slice(0, limit), worktreeListUnavailable };
 }
 
 export async function collectGitState(repoPath: string, siblingPaths: string[] = []): Promise<GitState> {
