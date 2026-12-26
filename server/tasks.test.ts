@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import YAML from "yaml";
+import { triageActionForKey } from "../src/lib/triage";
 import { createProjectTask, deleteProjectTask, updateProjectTask } from "./devcenter";
 
 const tempRoots: string[] = [];
@@ -106,6 +107,33 @@ describe("createProjectTask", () => {
     const root = await makeProject([]);
     await assert.rejects(createProjectTask(root, { title: " " }), /cannot be empty/);
     await assert.rejects(createProjectTask(root, { title: "x", status: "pending" }), /Unknown status/);
+  });
+});
+
+describe("inbox triage shortcuts", () => {
+  it("keeps the next task when d repeats after the first deletion saves", async () => {
+    const root = await makeProject([
+      { id: "A-001", title: "First", status: "inbox" },
+      { id: "A-002", title: "Second", status: "inbox" }
+    ]);
+
+    async function pressDelete(repeat: boolean) {
+      if (triageActionForKey({ key: "d", repeat }) === "delete") {
+        const [current] = await readRawTasks(root);
+        await deleteProjectTask(root, String(current.id));
+      }
+    }
+
+    await pressDelete(false);
+    assert.deepEqual((await readRawTasks(root)).map((task) => task.id), ["A-002"]);
+    await pressDelete(true);
+    assert.deepEqual((await readRawTasks(root)).map((task) => task.id), ["A-002"]);
+  });
+
+  it("allows held navigation keys", () => {
+    assert.equal(triageActionForKey({ key: "j", repeat: true }), "skip");
+    assert.equal(triageActionForKey({ key: "s", repeat: true }), "skip");
+    assert.equal(triageActionForKey({ key: "k", repeat: true }), "back");
   });
 });
 
