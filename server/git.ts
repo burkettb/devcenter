@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import type {
   BranchCommit,
@@ -20,6 +21,7 @@ const GIT_DETAIL_LIMITS = {
   localBranches: 200,
   remoteBranches: 200,
   worktrees: 50,
+  siblingStatuses: 8,
   stashes: 50,
   dirtyFiles: 500,
   graphCommits: 120,
@@ -378,7 +380,40 @@ function uniqueRemoteCount(value?: string): number {
   return new Set(lines(value).map((line) => line.split(/\s+/)[0]).filter(Boolean)).size;
 }
 
-export async function collectGitState(repoPath: string): Promise<GitState> {
+// Empty output is clean. gitOptional would conflate it with a failed command.
+function readStatus(repoPath: string): Promise<string | undefined> {
+  return git(repoPath, ["status", "--porcelain=v1", "-z"]).catch(() => undefined);
+}
+
+async function checkSiblingWorktrees(repoPath: string, siblingPaths: string[], worktrees: GitWorktree[]): Promise<void> {
+  if (!siblingPaths.length) return;
+
+  // Resolve only discovered paths. Never probe other paths from git's registry.
+  const [current, ...siblings] = await Promise.all(
+    [repoPath, ...siblingPaths].map((dir) => realpath(dir).catch(() => dir))
+  );
+  const candidates = new Set(siblings);
+  candidates.delete(current);
+  // Consume each path once, even if Git has duplicate registrations.
+  const matches = worktrees.filter((tree) => candidates.delete(tree.path));
+  if (!matches.length) return;
+
+  // A registered path can have been reused by a different clone.
+  const commonDirArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  const commonDir = await gitOptional(repoPath, commonDirArgs);
+  await Promise.all(
+    matches.map(async (tree, index) => {
+      const identity = commonDir && index < GIT_DETAIL_LIMITS.siblingStatuses
+        ? await gitOptional(tree.path, [...commonDirArgs, "--show-toplevel"])
+        : undefined;
+      if (identity && identity !== `${commonDir}\n${tree.path}`) return;
+      const status = identity ? await readStatus(tree.path) : undefined;
+      tree.siblingStatus = status === undefined ? "unknown" : status ? "dirty" : "clean";
+    })
+  );
+}
+
+export async function collectGitState(repoPath: string, siblingPaths: string[] = []): Promise<GitState> {
   const errors: string[] = [];
 
   const [
@@ -412,7 +447,7 @@ export async function collectGitState(repoPath: string): Promise<GitState> {
     ]),
     gitOptional(repoPath, ["worktree", "list", "--porcelain"]),
     gitOptional(repoPath, ["stash", "list", `--max-count=${GIT_DETAIL_LIMITS.stashes}`, "--date=iso-strict", "--format=%gd%x09%H%x09%cd%x09%gs"]),
-    gitOptional(repoPath, ["status", "--porcelain=v1", "-z"]),
+    readStatus(repoPath),
     gitOptional(repoPath, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]),
     gitOptional(repoPath, ["remote", "-v"]),
     gitOptional(repoPath, ["log", "-1", "--format=%cI%x09%an%x09%s%x09%h"]),
@@ -434,6 +469,7 @@ export async function collectGitState(repoPath: string): Promise<GitState> {
   const parsedLocalBranches = parseLocalBranches(localBranches);
   const parsedRemoteBranches = parseRemoteBranches(remoteBranches);
   const parsedWorktrees = parseWorktrees(worktrees);
+  await checkSiblingWorktrees(repoPath, siblingPaths, parsedWorktrees);
   const parsedStashes = parseStashes(stashes);
   const dirtyFiles = parseDirtyFiles(status);
   const graphCommits = parseGitGraph(graph);
@@ -461,6 +497,7 @@ export async function collectGitState(repoPath: string): Promise<GitState> {
     worktreeCount: parsedWorktrees.length,
     stashCount: parsedStashes.length,
     ...statusCounts,
+    statusUnknown: status === undefined,
     ...upstream,
     remoteCount: uniqueRemoteCount(remotes),
     lastCommit: parseLastCommit(lastCommit),

@@ -10,6 +10,7 @@ import {
   complianceIssueCount,
   dashboardFilterOptions,
   dashboardSignals,
+  dirtyWorktreeCount,
   documentState,
   formatRelative,
   openTaskCount,
@@ -75,7 +76,7 @@ export function DashboardView({
 }) {
   const rows = useMemo(() => buildRows(projects, showOptionalMetadataIssues), [projects, showOptionalMetadataIssues]);
 
-  const dirtyCount = projects.filter((project) => project.git.dirty).length;
+  const dirtyCount = projects.reduce((count, project) => count + dirtyWorktreeCount(project), 0);
   const issueCount = projects.reduce((count, project) => count + complianceIssueCount(project, showOptionalMetadataIssues), 0);
   const blockedCount = projects.reduce((count, project) => count + project.taskCounts.blocked, 0);
   const hasActiveFilters = activeFilters.length > 0 || hiddenRootFolders.length > 0;

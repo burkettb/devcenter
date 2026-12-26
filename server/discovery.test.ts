@@ -1,8 +1,12 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { dashboardSignals, dirtyWorktreeCount, projectMatchesDashboardFilter, repoStateTone } from "../src/lib/format";
+import { defaultStandards } from "./config";
+import { collectProject } from "./devcenter";
 import { collapseSharedSidecars, discoverProjects, withExtraProjects } from "./discovery";
 
 async function mkdirp(directory: string): Promise<void> {
@@ -89,4 +93,71 @@ test("collapseSharedSidecars keeps one folder per linked sidecar", async () => {
     projects.map((project) => path.relative(root, project.path)),
     ["app", "plain", "tool"]
   );
+});
+
+test("Projects reports changes only in discovered worktrees sharing the selected checkout's sidecar", async (t) => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-siblings-"));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const root = path.join(base, "dev");
+  const main = path.join(root, "app");
+  const sibling = path.join(root, "app feature");
+  const copy = path.join(root, "copy");
+  const reused = path.join(root, "reused");
+  const outside = path.join(base, "outside");
+  const sidecar = path.join(base, "home", "app", ".devcenter");
+  await mkdirp(main);
+  await mkdirp(sidecar);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: main, encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "-b", "main");
+  await fs.writeFile(path.join(main, ".gitignore"), ".devcenter\n");
+  git("add", ".gitignore");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init");
+  git("worktree", "add", "-b", "feature/search", sibling);
+  git("worktree", "add", "--detach", outside);
+  git("clone", main, copy);
+  // A stale registration can point at a worktree of the other clone.
+  git("worktree", "add", "--detach", reused);
+  await fs.rename(reused, path.join(base, "moved"));
+  git("-C", copy, "worktree", "add", "--detach", reused);
+  for (const dir of [main, sibling, copy, outside, reused]) {
+    await fs.symlink(sidecar, path.join(dir, ".devcenter"));
+  }
+  for (const dir of [copy, outside, reused]) {
+    await fs.writeFile(path.join(dir, "untracked"), "ignored by the board");
+  }
+
+  const projects = await collapseSharedSidecars(await discoverProjects(root, 2));
+  assert.deepEqual(projects.map((project) => project.path), [main]);
+  const [project] = projects;
+  const scan = () => collectProject(project.path, root, defaultStandards, project.isRepo, project.siblingPaths);
+  const clean = await scan();
+  assert.equal(projectMatchesDashboardFilter(clean, "clean"), true);
+  assert.equal(projectMatchesDashboardFilter(clean, "dirty"), false);
+
+  await fs.writeFile(path.join(sibling, "untracked"), "new work");
+  const changed = await scan();
+  assert.equal(projectMatchesDashboardFilter(changed, "dirty"), true);
+  assert.equal(projectMatchesDashboardFilter(changed, "clean"), false);
+  assert.equal(repoStateTone(changed).label, "Dirty worktree");
+  assert.equal(dirtyWorktreeCount(changed), 1);
+  assert.ok(changed.attention.includes("dirty worktree"));
+  assert.ok(dashboardSignals(changed).includes("feature/search dirty"));
+  assert.equal(changed.git.dirty, false);
+  assert.deepEqual(changed.git.dirtyFiles, []);
+  assert.equal(changed.git.uncommittedCount, 0);
+  assert.equal(changed.git.untrackedCount, 0);
+
+  // A broken index fails status but leaves the worktree registered and discoverable.
+  await fs.writeFile(path.join(git("-C", sibling, "rev-parse", "--absolute-git-dir"), "index"), "invalid");
+  const unknown = await scan();
+  assert.equal(repoStateTone(unknown).label, "Unknown");
+  assert.equal(projectMatchesDashboardFilter(unknown, "clean"), false);
+  assert.equal(projectMatchesDashboardFilter(unknown, "dirty"), false);
+  assert.ok(dashboardSignals(unknown).includes("feature/search status unknown"));
+
+  await fs.writeFile(path.join(main, "local"), "local work");
+  const local = await scan();
+  assert.equal(projectMatchesDashboardFilter(local, "dirty"), true);
+  assert.equal(local.git.untrackedCount, 1);
+  assert.equal(dirtyWorktreeCount(local), 1);
 });

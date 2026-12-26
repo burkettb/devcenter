@@ -39,6 +39,7 @@ async function isMainCheckout(directory: string): Promise<boolean> {
 export interface DiscoveredProject {
   path: string;
   isRepo: boolean;
+  siblingPaths?: string[];
 }
 
 function normalizeRelativePath(value: string): string {
@@ -144,7 +145,7 @@ export async function collapseSharedSidecars(projects: DiscoveredProject[]): Pro
     projects.map(async (project) => {
       const sidecar = await fs.realpath(path.join(project.path, ".devcenter")).catch(() => undefined);
       return {
-        project,
+        project: { ...project },
         sidecar,
         mainCheckout: await isMainCheckout(project.path),
         // The link targets <home>/projects/<name>/.devcenter, so the project name is the parent directory.
@@ -164,6 +165,16 @@ export async function collapseSharedSidecars(projects: DiscoveredProject[]): Pro
     const current = kept.get(entry.sidecar);
     if (!current || rankAbove(entry, current)) {
       kept.set(entry.sidecar, entry);
+    }
+  }
+
+  // Keep candidates for the Projects scan. A shared sidecar alone doesn't
+  // prove membership in the same git repository.
+  for (const entry of ranked) {
+    if (!entry.sidecar || !entry.project.isRepo || entry.mainCheckout) continue;
+    const selected = kept.get(entry.sidecar)!;
+    if (entry !== selected) {
+      (selected.project.siblingPaths ??= []).push(entry.project.path);
     }
   }
 
