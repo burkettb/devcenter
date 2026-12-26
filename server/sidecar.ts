@@ -786,6 +786,29 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
   };
 }
 
+// Git can silently omit a worktree when its registration is unreadable.
+// Check the registry itself without following a worktrees symlink.
+async function isOnlyWorktree(projectPath: string): Promise<boolean> {
+  const result = await runGit(projectPath, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
+  const dirs = result.stdout.replace(/\n$/, "").split("\n");
+  if (result.code !== 0 || dirs.length !== 2 || !dirs.every((dir) => path.isAbsolute(dir))) {
+    return false;
+  }
+
+  try {
+    const [current, common] = await Promise.all(dirs.map((dir) => fs.stat(dir, { bigint: true })));
+    if (!common.isDirectory() || current.dev !== common.dev || current.ino !== common.ino) {
+      return false;
+    }
+
+    const registry = path.join(dirs[1], "worktrees");
+    const stats = await lstatOptional(registry);
+    return !stats || (stats.isDirectory() && (await fs.readdir(registry)).length === 0);
+  } catch {
+    return false;
+  }
+}
+
 async function sharedExcludeWarning(projectPath: string): Promise<string | undefined> {
   const { code, stdout } = await runGit(projectPath, ["worktree", "list", "--porcelain", "-z"]);
   if (code !== 0 || !stdout.startsWith("worktree ") || !stdout.endsWith("\0\0")) {
@@ -796,6 +819,9 @@ async function sharedExcludeWarning(projectPath: string): Promise<string | undef
   const registrations = stdout.split("\0\0").filter(Boolean);
   if (registrations.length > 1) {
     return "Kept shared info/exclude entries because another worktree is registered. Run devcenter detach --clean-exclude again when only one worktree remains.";
+  }
+  if (!(await isOnlyWorktree(projectPath))) {
+    return "Kept shared info/exclude entries because the worktree registry could not confirm this is the only checkout.";
   }
 }
 
