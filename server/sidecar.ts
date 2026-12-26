@@ -511,6 +511,10 @@ async function backupLocalMemory(context: SidecarContext, localPath: string, lab
 }
 
 async function absorbExistingMemory(context: SidecarContext, backup: boolean, messages: string[], warnings: string[]): Promise<void> {
+  const [checkout, storage] = await Promise.all([fs.realpath(context.projectPath), fs.realpath(context.storagePath)]);
+  if (checkout === storage) {
+    throw new Error("The checkout and sidecar storage resolve to the same directory.");
+  }
   const tracked = await trackedMemoryPaths(context.projectPath);
 
   for (const localName of localMemoryPaths) {

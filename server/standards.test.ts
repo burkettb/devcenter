@@ -243,6 +243,23 @@ test("ensure preserves both copies when the backup directory is a symlink", asyn
   assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
 });
 
+test("ensure refuses to absorb the checkout into itself through a home directory link", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-ensure-"));
+  const home = await makeHome(root);
+  const project = await makeGitRepo(root, "Known");
+  await fs.mkdir(path.join(home, "projects"));
+  await fs.symlink(project, path.join(home, "projects", "Known"), "dir");
+  await fs.mkdir(path.join(project, ".devcenter"));
+  const context = path.join(project, ".devcenter", "context.md");
+  const local = path.join(project, "AGENTS.md");
+  await fs.writeFile(context, "Local context\n");
+  await fs.writeFile(local, "Local rules\n");
+
+  await assert.rejects(ensureSidecar(project, home), /same directory/);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(context, "utf8"), "Local context\n");
+});
+
 test("ensure refuses to turn a home link back to the local instructions into a loop", async () => {
   const { home, project, local, stored } = await makeProjectWithLocalInstructions("Local rules\n");
   await fs.unlink(stored);
