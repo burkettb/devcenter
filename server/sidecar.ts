@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
@@ -496,24 +497,43 @@ async function readIgnoredPaths(projectPath: string): Promise<Record<(typeof loc
   return status;
 }
 
-async function backupLocalMemory(context: SidecarContext, localPath: string, label: string, messages: string[]): Promise<string> {
-  const backups = path.join(context.storagePath, ".backups");
-  await fs.mkdir(backups, { recursive: true });
-  if (!(await fs.lstat(backups)).isDirectory()) {
-    throw new Error(`Expected a backup directory at ${backups}`);
+async function backupLocalMemory(localPath: string, label: string, messages: string[]): Promise<string> {
+  // Sync stages the entire projects tree. Displaced files must stay local.
+  const backups = path.join(await fs.realpath(os.homedir()), ".devcenter-backups");
+  await fs.mkdir(backups, { recursive: true, mode: 0o700 });
+  const stats = await fs.lstat(backups);
+  if (!stats.isDirectory() || (stats.mode & 0o077) !== 0) {
+    throw new Error(`Expected a private backup directory at ${backups}`);
+  }
+  for (let dir = backups; ; dir = path.dirname(dir)) {
+    if (await lstatOptional(path.join(dir, ".git"))) {
+      throw new Error(`Backup directory must be outside Git worktrees: ${backups}`);
+    }
+    if (dir === path.dirname(dir)) {
+      break;
+    }
   }
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const backupRoot = await fs.mkdtemp(path.join(backups, `${timestamp}-`));
-  await fs.cp(localPath, path.join(backupRoot, label), { recursive: true, dereference: false });
-  const relative = path.relative(context.devcenterRoot, backupRoot);
-  messages.push(`backed up ${label} to ${relative}`);
-  return relative;
+  const destination = path.join(backupRoot, label);
+  await fs.cp(localPath, destination, { recursive: true, dereference: false, force: false, errorOnExist: true });
+  messages.push(`backed up ${label} to ${destination}`);
+  return destination;
 }
 
 async function absorbExistingMemory(context: SidecarContext, backup: boolean, messages: string[], warnings: string[]): Promise<void> {
   const [checkout, storage] = await Promise.all([fs.realpath(context.projectPath), fs.realpath(context.storagePath)]);
   if (checkout === storage) {
     throw new Error("The checkout and sidecar storage resolve to the same directory.");
+  }
+  // Check before absorbing AGENTS.md or removing the directory behind the link.
+  const localMemory = path.join(context.projectPath, ".devcenter");
+  if (
+    (await lstatOptional(context.devcenterTarget))?.isSymbolicLink() &&
+    (await lstatOptional(localMemory))?.isDirectory() &&
+    (await fs.realpath(context.devcenterTarget)) === (await fs.realpath(localMemory))
+  ) {
+    throw new Error("The stored .devcenter links back to the checkout's .devcenter directory.");
   }
   const tracked = await trackedMemoryPaths(context.projectPath);
 
@@ -555,7 +575,7 @@ async function absorbExistingMemory(context: SidecarContext, backup: boolean, me
       conflict = !local.equals(stored);
     }
     if (backup || conflict) {
-      const location = await backupLocalMemory(context, localPath, localName, messages);
+      const location = await backupLocalMemory(localPath, localName, messages);
       if (conflict) {
         warnings.push(`Kept the home AGENTS.md and backed up the different local copy to ${location}.`);
       }
@@ -639,7 +659,7 @@ async function repairSymlinkAfterBackup(
   }
 
   await copyMissing(localPath, targetPath);
-  await backupLocalMemory(context, localPath, localName, messages);
+  await backupLocalMemory(localPath, localName, messages);
   await fs.rm(localPath, { recursive: true, force: true });
   await fs.symlink(targetPath, localPath, type);
   messages.push(`repaired ${localName} symlink`);
