@@ -788,14 +788,14 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
 
 // info/exclude is shared. Check every checkout, including partial attachments
 // and broken links left by a moved home, before removing its entries.
-async function sharedExcludeWarning(projectPath: string): Promise<string | undefined> {
+async function sharedExcludeWarning(projectPath: string, excludePath: string): Promise<string | undefined> {
   const result = await runGit(projectPath, ["worktree", "list", "--porcelain", "-z"]);
   const unchecked = "Kept shared info/exclude entries because Git worktrees could not be checked.";
   if (result.code !== 0 || !result.stdout.endsWith("\0\0")) {
     return unchecked;
   }
 
-  for (const record of result.stdout.split("\0\0")) {
+  for (const [index, record] of result.stdout.split("\0\0").entries()) {
     const [field, ...details] = record.split("\0");
     if (!record || details.includes("bare")) {
       continue;
@@ -808,11 +808,24 @@ async function sharedExcludeWarning(projectPath: string): Promise<string | undef
       continue;
     }
     try {
-      // An empty mount point or a separate Git directory isn't a checkout.
+      // An offline checkout's mount point may be empty or contain another repo.
       await fs.stat(path.join(checkout, ".git"));
+      if (await gitPath(checkout, "info/exclude") !== excludePath) {
+        return unchecked;
+      }
       for (const name of [...localMemoryPaths, claudeLocalName]) {
         if ((await lstatOptional(path.join(checkout, name)))?.isSymbolicLink()) {
           return `Kept shared info/exclude entries because another worktree still has a symlink at ${name}.`;
+        }
+      }
+      // Git lists the main checkout first. With --separate-git-dir ending
+      // in /.git it can list the metadata parent instead. If no indexed file
+      // is present there, we can't tell whether we checked the actual tree.
+      if (index === 0) {
+        const tracked = await runGit(checkout, ["ls-files", "-z"]);
+        const deleted = await runGit(checkout, ["ls-files", "--deleted", "-z"]);
+        if (tracked.code !== 0 || deleted.code !== 0 || tracked.stdout === deleted.stdout) {
+          return unchecked;
         }
       }
     } catch {
@@ -836,7 +849,7 @@ async function removeExcludeEntries(projectPath: string, messages: string[], war
   const managed = new Set(["AGENTS.md", "CLAUDE.md", ".devcenter/", ".devcenter"]);
   const filtered = lines.filter((line) => !managed.has(line.replace(/\r$/, "")));
   if (filtered.length !== lines.length) {
-    const warning = await sharedExcludeWarning(projectPath);
+    const warning = await sharedExcludeWarning(projectPath, excludePath);
     if (warning) {
       warnings.push(warning);
       return;

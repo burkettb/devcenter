@@ -178,14 +178,16 @@ test("detach removes symlinks and optionally cleans exclude entries", async () =
   assert.equal(await fs.stat(path.join(devcenter, "projects", "DetachApp", "AGENTS.md")).then((stats) => stats.isFile()), true);
 });
 
-async function makeAttachedWorktrees(t: test.TestContext, separateGitDir = false) {
+async function makeAttachedWorktrees(t: test.TestContext, separateGitDir?: string) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const devcenter = await makeDevCenterRoot(root);
   const project = await makeGitRepo(root, "Shared App");
   const linked = path.join(root, "Shared App café");
   if (separateGitDir) {
-    await git(project, ["init", "--separate-git-dir", path.join(root, "metadata")]);
+    const gitDir = path.join(root, separateGitDir);
+    await fs.mkdir(path.dirname(gitDir), { recursive: true });
+    await git(project, ["init", "--separate-git-dir", gitDir]);
   }
   await git(project, ["worktree", "add", "--detach", linked]);
   const exclude = path.resolve(project, await git(project, ["rev-parse", "--git-path", "info/exclude"]));
@@ -230,26 +232,33 @@ test("detach only checks shared excludes on request and protects a partial attac
   assert.equal(await git(linked, ["status", "--short"]), "");
 });
 
-test("detach keeps shared excludes while a locked worktree is offline", async (t) => {
-  const { project, linked, options } = await makeAttachedWorktrees(t);
-  const offline = `${linked}-offline`;
-  await git(project, ["worktree", "lock", linked]);
-  await fs.rename(linked, offline);
-  await fs.mkdir(linked);
+for (const replacement of ["empty directory", "unrelated repo"]) {
+  test(`detach protects an offline worktree replaced by an ${replacement}`, async (t) => {
+    const { project, linked, options } = await makeAttachedWorktrees(t);
+    const offline = `${linked}-offline`;
+    await git(project, ["worktree", "lock", linked]);
+    await fs.rename(linked, offline);
+    await fs.mkdir(linked);
+    if (replacement === "unrelated repo") {
+      await git(linked, ["init"]);
+    }
 
-  const result = await detachSidecar(project, options);
-  await fs.rmdir(linked);
-  await fs.rename(offline, linked);
-  assert.equal(await git(linked, ["status", "--short"]), "");
-  assert.match(result.warnings.join("\n"), /could not be checked/);
-});
+    const result = await detachSidecar(project, options);
+    await fs.rename(linked, `${linked}-replacement`);
+    await fs.rename(offline, linked);
+    assert.equal(await git(linked, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /could not be checked/);
+  });
+}
 
-test("detach keeps shared excludes when Git lists a separate directory for the main checkout", async (t) => {
-  const { project, linked, options } = await makeAttachedWorktrees(t, true);
-  const result = await detachSidecar(linked, options);
-  assert.equal(await git(project, ["status", "--short"]), "");
-  assert.match(result.warnings.join("\n"), /could not be checked/);
-});
+for (const gitDir of ["metadata", "metadata/.git"]) {
+  test(`detach protects a main checkout with a separate Git directory at ${gitDir}`, async (t) => {
+    const { project, linked, options } = await makeAttachedWorktrees(t, gitDir);
+    const result = await detachSidecar(linked, options);
+    assert.equal(await git(project, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /could not be checked/);
+  });
+}
 
 test("commit stages and commits only the matching sidecar project", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
