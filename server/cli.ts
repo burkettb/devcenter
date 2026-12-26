@@ -74,7 +74,7 @@ DevCenter repo:
 
 Options:
   -m, --message <message>         Commit message.
-  --clean-exclude                 With detach, remove local exclude entries.
+  --clean-exclude                 With detach, remove exclude entries only when one worktree is registered.
   -h, --help                      Show this help.
 `;
 }

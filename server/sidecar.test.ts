@@ -199,7 +199,7 @@ async function makeAttachedWorktrees(t: test.TestContext, separateGitDir?: strin
 }
 
 for (const first of ["main", "linked"]) {
-  test(`detach from the ${first} checkout keeps shared excludes until the last detach`, async (t) => {
+  test(`detach from the ${first} checkout keeps shared excludes until only one worktree remains`, async (t) => {
     const { project, linked, exclude, original, options } = await makeAttachedWorktrees(t);
     const attached = await fs.readFile(exclude, "utf8");
 
@@ -214,7 +214,12 @@ for (const first of ["main", "linked"]) {
     }
 
     const last = await detachSidecar(remaining, options);
-    assert.deepEqual(last.warnings, []);
+    assert.match(last.warnings.join("\n"), /another worktree is registered/);
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+
+    await git(project, ["worktree", "remove", linked]);
+    const cleanup = await detachSidecar(project, options);
+    assert.deepEqual(cleanup.warnings, []);
     assert.equal(await fs.readFile(exclude, "utf8"), original);
   });
 }
@@ -228,37 +233,62 @@ test("detach only checks shared excludes on request and protects a partial attac
   assert.deepEqual(plain.warnings, []);
   assert.equal(await git(linked, ["status", "--short"]), "");
   const cleanup = await detachSidecar(project, options);
-  assert.match(cleanup.warnings.join("\n"), /CLAUDE\.md/);
+  assert.match(cleanup.warnings.join("\n"), /another worktree is registered/);
   assert.equal(await git(linked, ["status", "--short"]), "");
 });
 
-for (const replacement of ["empty directory", "unrelated repo"]) {
-  test(`detach protects an offline worktree replaced by an ${replacement}`, async (t) => {
+for (const state of ["stale", "locked", "replaced by another repo"]) {
+  test(`detach protects an offline worktree when its checkout is ${state}`, async (t) => {
     const { project, linked, options } = await makeAttachedWorktrees(t);
     const offline = `${linked}-offline`;
-    await git(project, ["worktree", "lock", linked]);
+    if (state !== "stale") {
+      await git(project, ["worktree", "lock", linked]);
+    }
     await fs.rename(linked, offline);
-    await fs.mkdir(linked);
-    if (replacement === "unrelated repo") {
-      await git(linked, ["init"]);
+    if (state === "replaced by another repo") {
+      await git(project, ["init", linked]);
+    } else if (state === "locked") {
+      await fs.mkdir(linked);
     }
 
     const result = await detachSidecar(project, options);
-    await fs.rename(linked, `${linked}-replacement`);
-    await fs.rename(offline, linked);
-    assert.equal(await git(linked, ["status", "--short"]), "");
-    assert.match(result.warnings.join("\n"), /could not be checked/);
+    assert.equal(await git(offline, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /another worktree is registered/);
   });
 }
 
-for (const gitDir of ["metadata", "metadata/.git"]) {
-  test(`detach protects a main checkout with a separate Git directory at ${gitDir}`, async (t) => {
-    const { project, linked, options } = await makeAttachedWorktrees(t, gitDir);
+for (const layout of ["matching filename", "sparse checkout"]) {
+  test(`detach protects a main checkout with a separate Git directory and a ${layout}`, async (t) => {
+    const { project, linked, options } = await makeAttachedWorktrees(t, "metadata/.git");
+    if (layout === "matching filename") {
+      await fs.writeFile(path.join(project, "..", "metadata", "README.md"), "Unrelated file\n");
+    } else {
+      await git(project, ["sparse-checkout", "set", "--no-cone", "/missing"]);
+    }
     const result = await detachSidecar(linked, options);
     assert.equal(await git(project, ["status", "--short"]), "");
-    assert.match(result.warnings.join("\n"), /could not be checked/);
+    assert.match(result.warnings.join("\n"), /another worktree is registered/);
   });
 }
+
+test("detach protects an offline worktree after repair registers its path twice", async (t) => {
+  const { project, linked, options } = await makeAttachedWorktrees(t);
+  const offline = `${linked}-offline`;
+  const replacement = `${linked}-replacement`;
+  await git(project, ["worktree", "add", "--detach", replacement]);
+  await git(project, ["worktree", "lock", linked]);
+  await fs.rename(linked, offline);
+  await fs.rename(replacement, linked);
+  await git(project, ["worktree", "repair", linked]);
+  const list = await git(project, ["worktree", "list", "--porcelain", "-z"]);
+  const paths = list.split("\0").filter((field) => field.startsWith("worktree "));
+  assert.equal(paths.length, 3);
+  assert.equal(new Set(paths).size, 2);
+
+  const result = await detachSidecar(project, options);
+  assert.equal(await git(offline, ["status", "--short"]), "");
+  assert.match(result.warnings.join("\n"), /another worktree is registered/);
+});
 
 test("commit stages and commits only the matching sidecar project", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
