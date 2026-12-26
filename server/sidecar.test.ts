@@ -196,6 +196,42 @@ async function makeAttachedWorktrees(t: test.TestContext, separateGitDir?: strin
   return { ...fixture, linked };
 }
 
+for (const kind of ["standalone", "linked"]) {
+  test(`detach preserves trailing spaces in a ${kind} checkout path`, async (t) => {
+    const { root, project, exclude, options } = await makeAttachedProject(t);
+    const target = `${project}  `;
+    const source = path.join(root, "Other App");
+    if (kind === "linked") {
+      await git(project, ["worktree", "add", "--detach", source]);
+    } else {
+      await makeGitRepo(root, "Other App");
+    }
+    // Attach before moving so a path parsing bug can't invalidate the fixture.
+    await attachSidecar(source, options.devcenterRoot);
+    if (kind === "linked") {
+      await git(project, ["worktree", "move", source, target]);
+    } else {
+      await fs.rename(source, target);
+    }
+    const attached = await fs.readFile(exclude, "utf8");
+    const nested = path.join(target, "sub dir");
+    await fs.mkdir(nested);
+
+    const result = await detachSidecar(nested, options);
+    assert.equal(result.projectPath, await fs.realpath(target));
+    for (const name of ["AGENTS.md", "CLAUDE.md", ".devcenter"]) {
+      await assert.rejects(fs.lstat(path.join(target, name)), /ENOENT/);
+      assert.ok((await fs.lstat(path.join(project, name))).isSymbolicLink());
+    }
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+    if (kind === "linked") {
+      assert.match(result.warnings.join("\n"), /another worktree is registered/);
+    } else {
+      assert.doesNotMatch(await fs.readFile(path.join(target, ".git", "info", "exclude"), "utf8"), /^AGENTS\.md$/m);
+    }
+  });
+}
+
 for (const first of ["main", "linked"]) {
   test(`detach from the ${first} checkout keeps shared excludes until only one worktree remains`, async (t) => {
     const { project, linked, exclude, original, options } = await makeAttachedWorktrees(t);

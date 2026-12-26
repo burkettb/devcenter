@@ -131,7 +131,8 @@ export async function runGit(cwd: string, args: string[]): Promise<CommandResult
 
 async function gitOutput(cwd: string, args: string[]): Promise<string | undefined> {
   const result = await runGit(cwd, args);
-  return result.code === 0 ? result.stdout.trim() : undefined;
+  // Git appends one newline. Other whitespace belongs to the path.
+  return result.code === 0 ? result.stdout.replace(/\n$/, "") : undefined;
 }
 
 async function gitTopLevel(projectPath: string): Promise<string | undefined> {
