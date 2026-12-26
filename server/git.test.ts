@@ -93,6 +93,11 @@ test("parseWorktrees reads porcelain worktree blocks", () => {
   ]);
 });
 
+test("parseWorktrees preserves newlines in NUL-delimited paths", () => {
+  const listing = "worktree /tmp/app\nfeature \0HEAD abc123\0branch refs/heads/topic\0\0";
+  assert.deepEqual(parseWorktrees(listing), [{ path: "/tmp/app\nfeature ", head: "abc123", branch: "topic" }]);
+});
+
 test("parseStashes extracts index, hash, date, and tab-safe message", () => {
   assert.deepEqual(parseStashes("stash@{0}\tabcd123\t2026-05-29T12:00:00+00:00\tWIP on main\tkeep tab"), [
     {

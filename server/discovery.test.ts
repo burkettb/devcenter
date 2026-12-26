@@ -115,7 +115,7 @@ test("Projects reports changes only in discovered worktrees sharing the selected
 
   const root = path.join(base, "dev");
   const main = path.join(root, "app");
-  const sibling = path.join(root, "app feature");
+  const sibling = path.join(root, "app feature "); // The trailing space is part of the checkout name.
   const copy = path.join(root, "copy");
   const reused = path.join(root, "reused");
   const outside = path.join(base, "outside");
@@ -165,16 +165,22 @@ test("Projects reports changes only in discovered worktrees sharing the selected
 
   // The display limit must not hide a discovered sibling behind unrelated entries.
   const registry = Array.from({ length: 50 }, (_, index) => `worktree ${base}/other-${index}`);
-  registry.push(`worktree ${await fs.realpath(sibling)}`);
+  const entry = `worktree ${await fs.realpath(sibling)}\nHEAD ${git("rev-parse", "HEAD")}\nbranch refs/heads/feature/search`;
+  registry.push(entry);
   const crowded = await collectWorktrees(main, [sibling], registry.join("\n"));
   assert.equal(crowded.worktrees.length, 50);
   assert.ok(crowded.worktrees.some((tree) => tree.siblingStatus === "dirty"));
 
-  const failed = await collectWorktrees(main, [sibling], undefined);
-  const unavailable = { ...clean, git: { ...clean.git, ...failed } };
-  assert.equal(repoStateTone(unavailable).label, "Unknown");
-  assert.equal(projectMatchesDashboardFilter(unavailable, "clean"), false);
-  assert.equal(projectMatchesDashboardFilter(unavailable, "dirty"), false);
+  // Git can omit a broken backlink or retain stale entries after a move or repair.
+  const stale = entry.replace("feature/search", "feature/old");
+  for (const listing of [undefined, `worktree ${main}`, stale, `${stale}\n\n${entry}`, `${entry}\n\n${stale}`]) {
+    const state = await collectWorktrees(main, [sibling], listing);
+    const unavailable = { ...clean, git: { ...clean.git, ...state } };
+    assert.equal(repoStateTone(unavailable).label, "Unknown");
+    assert.equal(projectMatchesDashboardFilter(unavailable, "clean"), false);
+    assert.equal(projectMatchesDashboardFilter(unavailable, "dirty"), false);
+    assert.ok(dashboardSignals(unavailable).includes("worktree status unknown"));
+  }
 
   // A broken index fails status but leaves the worktree registered and discoverable.
   await fs.writeFile(path.join(git("-C", sibling, "rev-parse", "--absolute-git-dir"), "index"), "invalid");

@@ -167,7 +167,7 @@ export function parseWorktrees(value?: string): GitWorktree[] {
     }
   }
 
-  for (const line of lines(value)) {
+  for (const line of value?.includes("\0") ? value.split("\0") : lines(value)) {
     if (line.startsWith("worktree ")) {
       pushCurrent();
       current = { path: line.slice("worktree ".length) };
@@ -393,24 +393,44 @@ export async function collectWorktrees(repoPath: string, siblingPaths: string[],
 
   // Resolve only discovered paths. Never probe other paths from git's registry.
   const [current, ...siblings] = await Promise.all(
-    [repoPath, ...siblingPaths].map((dir) => realpath(dir).catch(() => dir))
+    [repoPath, ...siblingPaths].map((dir) => realpath(dir).catch(() => undefined))
   );
-  const candidates = new Set(siblings);
+  if (!current) return { worktrees: registered.slice(0, limit), worktreeListUnavailable: true };
+  let worktreeListUnavailable = siblings.includes(undefined);
+  const candidates = new Set(siblings.filter((dir) => dir !== undefined));
   candidates.delete(current);
-  // Consume each path once, even if Git has duplicate registrations.
-  const matches = registered.filter((tree) => candidates.delete(tree.path));
-  if (!matches.length) return { worktrees: registered.slice(0, limit) };
 
-  // A registered path can have been reused by a different clone.
+  // A move or repair can leave duplicate registrations. Prioritize listed
+  // paths, then use any remaining identity checks for missing backlinks.
+  const matches = new Map<string, GitWorktree | undefined>();
+  for (const tree of registered) {
+    if (candidates.has(tree.path)) {
+      matches.set(tree.path, matches.has(tree.path) ? undefined : tree);
+    }
+  }
+  for (const dir of candidates) {
+    if (!matches.has(dir)) matches.set(dir, undefined);
+  }
+
   const commonDirArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
   const commonDir = await gitOptional(repoPath, commonDirArgs);
+  if (matches.size > limit) worktreeListUnavailable = true;
   await Promise.all(
-    matches.slice(0, limit).map(async (tree, index) => {
-      const identity = commonDir && index < GIT_DETAIL_LIMITS.siblingStatuses
-        ? await gitOptional(tree.path, [...commonDirArgs, "--show-toplevel"])
-        : undefined;
-      if (identity && identity !== `${commonDir}\n${tree.path}`) return;
-      const status = identity ? await readStatus(tree.path) : undefined;
+    [...matches].slice(0, limit).map(async ([dir, tree], index) => {
+      if (!commonDir || index >= GIT_DETAIL_LIMITS.siblingStatuses) {
+        if (tree) tree.siblingStatus = "unknown";
+        else worktreeListUnavailable = true;
+        return;
+      }
+      const identity = await gitOptional(dir, [...commonDirArgs, "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"]);
+      // A different clone can share the sidecar or reuse a registered path.
+      if (identity && !identity.startsWith(`${commonDir}\n`)) return;
+      const ref = tree?.branch ? `refs/heads/${tree.branch}` : "HEAD";
+      if (!tree || identity !== `${commonDir}\n${dir}\n${tree.head}\n${ref}`) {
+        worktreeListUnavailable = true;
+        return;
+      }
+      const status = await readStatus(dir);
       tree.siblingStatus = status === undefined ? "unknown" : status ? "dirty" : "clean";
     })
   );
@@ -421,7 +441,7 @@ export async function collectWorktrees(repoPath: string, siblingPaths: string[],
     const priority = (tree: GitWorktree) => tree.path === current ? 2 : tree.siblingStatus ? 1 : 0;
     registered.sort((a, b) => priority(b) - priority(a));
   }
-  return { worktrees: registered.slice(0, limit) };
+  return { worktrees: registered.slice(0, limit), worktreeListUnavailable };
 }
 
 export async function collectGitState(repoPath: string, siblingPaths: string[] = []): Promise<GitState> {
@@ -456,7 +476,7 @@ export async function collectGitState(repoPath: string, siblingPaths: string[] =
       "--format=%(refname:short)%09%(committerdate:iso-strict)%09%(objectname:short)",
       "refs/remotes"
     ]),
-    gitOptional(repoPath, ["worktree", "list", "--porcelain"]),
+    gitOptional(repoPath, ["worktree", "list", "--porcelain", "-z"]),
     gitOptional(repoPath, ["stash", "list", `--max-count=${GIT_DETAIL_LIMITS.stashes}`, "--date=iso-strict", "--format=%gd%x09%H%x09%cd%x09%gs"]),
     readStatus(repoPath),
     gitOptional(repoPath, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]),
