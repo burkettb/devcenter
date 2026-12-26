@@ -1,6 +1,12 @@
 import React from 'react';
 import { Icon } from '../core/Icon.jsx';
 
+export function searchTableRows(rows, columns, query) {
+  const q = query.toLowerCase();
+  const keys = columns.flatMap((column) => column.searchKeys ?? [column.key]);
+  return rows.filter((row) => keys.some((key) => String(row[key] ?? '').toLowerCase().includes(q)));
+}
+
 function RowMenu({ actions, row }) {
   const [open, setOpen] = React.useState(false);
   const ref = React.useRef(null);
@@ -70,8 +76,7 @@ export function DataTable({
   const filtered = React.useMemo(() => {
     let out = rows;
     if (filterMode === 'toolbar' && query) {
-      const q = query.toLowerCase();
-      out = out.filter((r) => columns.some((c) => String(r[c.key] ?? '').toLowerCase().includes(q)));
+      out = searchTableRows(out, columns, query);
     }
     for (const [k, v] of Object.entries(filters)) {
       if (!v) continue;
