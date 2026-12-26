@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import type {
   BranchCommit,
@@ -385,6 +385,29 @@ function readStatus(repoPath: string): Promise<string | undefined> {
   return git(repoPath, ["status", "--porcelain=v1", "-z"]).catch(() => undefined);
 }
 
+// A case-only rename can leave Git reporting two spellings of the same directory.
+async function sameGitDirectory(left: string, right: string): Promise<boolean | undefined> {
+  if (left === right) return true;
+  try {
+    const [a, b] = await Promise.all([stat(left, { bigint: true }), stat(right, { bigint: true })]);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return undefined;
+  }
+}
+
+async function worktreeIdentity(dir: string) {
+  const result = await gitOptional(dir, [
+    "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "HEAD", "--symbolic-full-name", "HEAD"
+  ]);
+  if (!result?.startsWith(`${dir}\n`)) return undefined;
+  // Only the final two fields are guaranteed not to contain newlines.
+  const fields = result.slice(dir.length + 1).split("\n");
+  const ref = fields.pop();
+  const head = fields.pop();
+  return { commonDir: fields.join("\n"), head, ref };
+}
+
 export async function collectWorktrees(repoPath: string, siblingPaths: string[], listing?: string) {
   const registered = parseWorktrees(listing);
   const limit = GIT_DETAIL_LIMITS.worktrees;
@@ -412,21 +435,17 @@ export async function collectWorktrees(repoPath: string, siblingPaths: string[],
     if (!matches.has(dir)) matches.set(dir, undefined);
   }
 
-  const commonDirArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-  const commonDir = await gitOptional(repoPath, commonDirArgs);
-  if (matches.size > limit) worktreeListUnavailable = true;
+  const commonDir = await gitOptional(repoPath, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (!commonDir) return { worktrees: registered.slice(0, limit), worktreeListUnavailable: true };
+  if (matches.size > GIT_DETAIL_LIMITS.siblingStatuses) worktreeListUnavailable = true;
   await Promise.all(
-    [...matches].slice(0, limit).map(async ([dir, tree], index) => {
-      if (!commonDir || index >= GIT_DETAIL_LIMITS.siblingStatuses) {
-        if (tree) tree.siblingStatus = "unknown";
-        else worktreeListUnavailable = true;
-        return;
-      }
-      const identity = await gitOptional(dir, [...commonDirArgs, "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"]);
+    [...matches].slice(0, GIT_DETAIL_LIMITS.siblingStatuses).map(async ([dir, tree]) => {
+      const identity = await worktreeIdentity(dir);
       // A different clone can share the sidecar or reuse a registered path.
-      if (identity && !identity.startsWith(`${commonDir}\n`)) return;
+      const sameRepo = identity && await sameGitDirectory(commonDir, identity.commonDir);
+      if (sameRepo === false) return;
       const ref = tree?.branch ? `refs/heads/${tree.branch}` : "HEAD";
-      if (!tree || identity !== `${commonDir}\n${dir}\n${tree.head}\n${ref}`) {
+      if (!tree || !identity || !sameRepo || identity.head !== tree.head || identity.ref !== ref) {
         worktreeListUnavailable = true;
         return;
       }

@@ -182,6 +182,24 @@ test("Projects reports changes only in discovered worktrees sharing the selected
     assert.ok(dashboardSignals(unavailable).includes("worktree status unknown"));
   }
 
+  // The old spelling can still resolve on case-insensitive filesystems.
+  const renamed = path.join(root, "APP");
+  await fs.rename(main, renamed);
+  const moved = await collectProject(renamed, root, defaultStandards, true, [sibling]);
+  assert.equal(projectMatchesDashboardFilter(moved, "clean"), false);
+  await fs.rename(renamed, main);
+
+  // Don't name a branch we didn't have the budget to verify.
+  const others = Array.from({ length: 8 }, (_, index) => path.join(base, `checkout-${index}`));
+  for (const dir of others) git("worktree", "add", "--detach", dir);
+  const head = git("rev-parse", "HEAD");
+  const listed = await Promise.all(others.map(async (dir) => `worktree ${await fs.realpath(dir)}\nHEAD ${head}\ndetached`));
+  const capped = await collectWorktrees(main, [...others, sibling], [...listed, stale].join("\n\n"));
+  const overBudget = { ...clean, git: { ...clean.git, ...capped } };
+  assert.equal(repoStateTone(overBudget).label, "Unknown");
+  assert.ok(dashboardSignals(overBudget).includes("worktree status unknown"));
+  assert.ok(!dashboardSignals(overBudget).some((signal) => signal.includes("feature/old")));
+
   // A broken index fails status but leaves the worktree registered and discoverable.
   await fs.writeFile(path.join(git("-C", sibling, "rev-parse", "--absolute-git-dir"), "index"), "invalid");
   const unknown = await scan();
