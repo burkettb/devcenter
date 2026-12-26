@@ -120,6 +120,7 @@ export interface GitWorktree {
   path: string;
   branch?: string;
   head?: string;
+  siblingStatus?: "clean" | "dirty" | "unknown";
 }
 
 export interface GitStashEntry {
@@ -155,6 +156,7 @@ export interface GitState {
   localBranches: LocalGitBranch[];
   remoteBranches: RemoteGitBranch[];
   worktrees: GitWorktree[];
+  worktreeListUnavailable?: boolean;
   stashes: GitStashEntry[];
   dirtyFiles: GitDirtyFile[];
   graph: GitGraphCommit[];
@@ -166,6 +168,7 @@ export interface GitState {
   worktreeCount: number;
   stashCount: number;
   dirty: boolean;
+  statusUnknown?: boolean;
   uncommittedCount: number;
   untrackedCount: number;
   ahead?: number;

@@ -602,6 +602,9 @@ function buildAttention(project: {
   if (project.git.dirty) {
     attention.add("dirty");
   }
+  if (project.git.worktrees.some((tree) => tree.siblingStatus === "dirty")) {
+    attention.add("dirty worktree");
+  }
 
   if (!project.git.isRepo) {
     attention.add("not repo");
@@ -721,11 +724,12 @@ export async function collectProject(
   repoPath: string,
   scanRoot: string,
   standards: DevCenterStandards,
-  isRepo = true
+  isRepo = true,
+  siblingPaths?: string[]
 ): Promise<ProjectSummary> {
   const [git, metadataResult, taskResult, branchIntentResult, baseDocuments, archDocs, repoStats, contextStats, agentLogStats] =
     await Promise.all([
-      isRepo ? collectGitState(repoPath) : Promise.resolve(emptyGitState()),
+      isRepo ? collectGitState(repoPath, siblingPaths) : Promise.resolve(emptyGitState()),
       readMetadata(repoPath),
       readTasks(repoPath),
       readBranchIntents(repoPath),

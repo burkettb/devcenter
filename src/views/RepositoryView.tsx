@@ -263,7 +263,7 @@ function GitDetails({ project }: { project: ProjectSummary }) {
               ))}
             </div>
           ) : (
-            <p className="dc-clean-line">No dirty changes.</p>
+            <p className="dc-clean-line">{project.git.statusUnknown ? "Status unavailable." : "No changes in this checkout."}</p>
           )
         ) : null}
 
@@ -293,7 +293,10 @@ function GitDetails({ project }: { project: ProjectSummary }) {
               {project.git.worktrees.map((worktree) => (
                 <div className="dc-git-row" key={`${worktree.path}-${worktree.branch ?? worktree.head ?? ""}`} role="listitem">
                   <span className="dc-git-path">{worktree.path}</span>
-                  <span className="dc-git-muted">{worktree.branch ?? worktree.head ?? "unknown"}</span>
+                  <span className="dc-git-muted">
+                    {worktree.branch ?? worktree.head ?? "unknown"}
+                    {worktree.siblingStatus && ` · ${worktree.siblingStatus}`}
+                  </span>
                 </div>
               ))}
             </div>
@@ -326,7 +329,7 @@ function WorkState({ project }: { project: ProjectSummary }) {
   const groups = groupDirtyFiles(project.git.dirtyFiles);
 
   if (!project.git.dirty) {
-    return <p className="dc-clean-line">The working tree is clean.</p>;
+    return <p className="dc-clean-line">{project.git.statusUnknown ? "Status unavailable." : "This checkout is clean."}</p>;
   }
 
   return (

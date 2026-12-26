@@ -17,28 +17,26 @@ const SKIP_DIRECTORIES = new Set([
   "target"
 ]);
 
-async function exists(filePath: string): Promise<boolean> {
+async function hasGitMarker(directory: string): Promise<boolean> {
   try {
-    await fs.access(filePath);
+    // Keep the checkout visible even if a .git symlink's target is unavailable.
+    await fs.lstat(path.join(directory, ".git"));
     return true;
   } catch {
     return false;
   }
 }
 
-async function hasGitMarker(directory: string): Promise<boolean> {
-  return exists(path.join(directory, ".git"));
-}
-
-// A main checkout has a .git directory; a linked worktree has a .git file.
+// A linked worktree can use a .git file or a symlink to its administrative directory.
 async function isMainCheckout(directory: string): Promise<boolean> {
-  const stats = await fs.stat(path.join(directory, ".git")).catch(() => undefined);
+  const stats = await fs.lstat(path.join(directory, ".git")).catch(() => undefined);
   return stats?.isDirectory() ?? false;
 }
 
 export interface DiscoveredProject {
   path: string;
   isRepo: boolean;
+  siblingPaths?: string[];
 }
 
 function normalizeRelativePath(value: string): string {
@@ -144,7 +142,7 @@ export async function collapseSharedSidecars(projects: DiscoveredProject[]): Pro
     projects.map(async (project) => {
       const sidecar = await fs.realpath(path.join(project.path, ".devcenter")).catch(() => undefined);
       return {
-        project,
+        project: { ...project },
         sidecar,
         mainCheckout: await isMainCheckout(project.path),
         // The link targets <home>/projects/<name>/.devcenter, so the project name is the parent directory.
@@ -164,6 +162,16 @@ export async function collapseSharedSidecars(projects: DiscoveredProject[]): Pro
     const current = kept.get(entry.sidecar);
     if (!current || rankAbove(entry, current)) {
       kept.set(entry.sidecar, entry);
+    }
+  }
+
+  // Keep candidates for the Projects scan. A shared sidecar alone doesn't
+  // prove membership in the same git repository.
+  for (const entry of ranked) {
+    if (!entry.sidecar || !entry.project.isRepo || entry.mainCheckout) continue;
+    const selected = kept.get(entry.sidecar)!;
+    if (entry !== selected) {
+      (selected.project.siblingPaths ??= []).push(entry.project.path);
     }
   }
 

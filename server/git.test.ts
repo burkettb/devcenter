@@ -13,6 +13,7 @@ import {
   parseGitGraph,
   parseLocalBranches,
   parseRemoteBranches,
+  parseSiblingStatus,
   parseStashes,
   parseWorktrees
 } from "./git";
@@ -137,6 +138,22 @@ test("parseWorktrees reads porcelain worktree blocks", () => {
       head: "999999999999"
     }
   ]);
+});
+
+test("parseWorktrees preserves newlines in NUL-delimited paths", () => {
+  const listing = "worktree /tmp/app\nfeature \0HEAD abc123\0branch refs/heads/topic\0\0";
+  assert.deepEqual(parseWorktrees(listing), [{ path: "/tmp/app\nfeature ", head: "abc123", branch: "topic" }]);
+});
+
+test("sibling status must still match the listed branch and commit", () => {
+  const tree = { path: "/tmp/app", head: "abc123", branch: "topic" };
+  const summary = "# branch.oid abc123\0# branch.head topic\0";
+  const changed = `${summary}? edit\0`;
+  assert.equal(parseSiblingStatus(tree, changed, ""), "dirty");
+  assert.equal(parseSiblingStatus(tree, changed.replace("topic", "renamed"), ""), undefined);
+  assert.equal(parseSiblingStatus(tree, summary.replace("abc123", "def456"), ""), undefined);
+  assert.equal(parseSiblingStatus(tree, summary, "warning: cannot open directory"), "unknown");
+  assert.equal(parseSiblingStatus(tree, changed, "warning: cannot open directory"), "dirty");
 });
 
 test("parseStashes extracts index, hash, date, and tab-safe message", () => {

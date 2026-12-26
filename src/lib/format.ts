@@ -319,12 +319,21 @@ export function readmeHasIssue(project: ProjectSummary): boolean {
   return !readme?.exists || readme.empty;
 }
 
+export function dirtyWorktreeCount(project: ProjectSummary): number {
+  return Number(project.git.dirty) + project.git.worktrees.filter((tree) => tree.siblingStatus === "dirty").length;
+}
+
+function hasUnknownStatus(project: ProjectSummary): boolean {
+  return Boolean(project.git.statusUnknown || project.git.worktreeListUnavailable)
+    || project.git.worktrees.some((tree) => tree.siblingStatus === "unknown");
+}
+
 export function projectMatchesDashboardFilter(project: ProjectSummary, filter: DashboardFilterKey): boolean {
   switch (filter) {
     case "dirty":
-      return project.git.isRepo && project.git.dirty;
+      return project.git.isRepo && dirtyWorktreeCount(project) > 0;
     case "clean":
-      return project.git.isRepo && !project.git.dirty;
+      return project.git.isRepo && dirtyWorktreeCount(project) === 0 && !hasUnknownStatus(project);
     case "missingReadme":
       return readmeHasIssue(project);
     case "noRemote":
@@ -373,8 +382,18 @@ export function dashboardSignals(project: ProjectSummary): string[] {
     signals.push(`stash ${project.git.stashCount}`);
   }
 
-  if (project.git.worktreeCount > 1) {
+  if (project.git.worktreeListUnavailable) {
+    signals.push("worktree status unknown");
+  } else if (project.git.worktreeCount > 1) {
     signals.push(`worktrees ${project.git.worktreeCount}`);
+  }
+
+  for (const status of ["dirty", "unknown"]) {
+    const [tree, ...rest] = project.git.worktrees.filter((entry) => entry.siblingStatus === status);
+    if (!tree) continue;
+    const name = tree.branch ?? tree.path.split("/").pop();
+    const more = rest.length ? ` (${rest.length} more)` : "";
+    signals.push(`${name} ${status === "dirty" ? "dirty" : "status unknown"}${more}`);
   }
 
   if (project.git.staleBranchCount > 0) {
@@ -419,7 +438,10 @@ export function repoStateTone(project: ProjectSummary): { tone: BadgeTone; label
     return { tone: "neutral", label: "Not a Repo" };
   }
 
-  return project.git.dirty ? { tone: "warning", label: "Dirty" } : { tone: "success", label: "Clean" };
+  if (project.git.dirty) return { tone: "warning", label: "Dirty" };
+  if (dirtyWorktreeCount(project)) return { tone: "warning", label: "Dirty worktree" };
+  if (hasUnknownStatus(project)) return { tone: "neutral", label: "Unknown" };
+  return { tone: "success", label: "Clean" };
 }
 
 export function severityTone(issue: ComplianceIssue): BadgeTone {

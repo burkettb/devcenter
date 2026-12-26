@@ -135,7 +135,7 @@ async function createApp() {
 
       const discoveredProjects = await findProjects();
       const projects = await mapWithConcurrency(discoveredProjects, 4, (project) =>
-        collectProject(project.path, config.scanRoot, standards, project.isRepo)
+        collectProject(project.path, config.scanRoot, standards, project.isRepo, project.siblingPaths)
       );
 
       const payload: ProjectsResponse = {
