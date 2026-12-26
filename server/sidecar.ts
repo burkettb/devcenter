@@ -496,11 +496,18 @@ async function readIgnoredPaths(projectPath: string): Promise<Record<(typeof loc
   return status;
 }
 
-async function backupLocalMemory(context: SidecarContext, localPath: string, label: string, messages: string[]): Promise<void> {
-  const backupRoot = path.join(context.storagePath, ".backups", new Date().toISOString().replace(/[:.]/g, "-"));
-  await fs.mkdir(backupRoot, { recursive: true });
+async function backupLocalMemory(context: SidecarContext, localPath: string, label: string, messages: string[]): Promise<string> {
+  const backups = path.join(context.storagePath, ".backups");
+  await fs.mkdir(backups, { recursive: true });
+  if (!(await fs.lstat(backups)).isDirectory()) {
+    throw new Error(`Expected a backup directory at ${backups}`);
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupRoot = await fs.mkdtemp(path.join(backups, `${timestamp}-`));
   await fs.cp(localPath, path.join(backupRoot, label), { recursive: true, dereference: false });
-  messages.push(`backed up ${label} to ${path.relative(context.devcenterRoot, backupRoot)}`);
+  const relative = path.relative(context.devcenterRoot, backupRoot);
+  messages.push(`backed up ${label} to ${relative}`);
+  return relative;
 }
 
 async function absorbExistingMemory(context: SidecarContext, backup: boolean, messages: string[], warnings: string[]): Promise<void> {
@@ -535,11 +542,24 @@ async function absorbExistingMemory(context: SidecarContext, backup: boolean, me
     }
 
     await copyMissing(localPath, targetPath);
-    if (backup) {
-      await backupLocalMemory(context, localPath, localName, messages);
+    let conflict = false;
+    if (localName === "AGENTS.md") {
+      if (!stats.isFile() || !(await fs.lstat(targetPath)).isFile()) {
+        throw new Error("Cannot replace AGENTS.md unless both copies are regular files.");
+      }
+      const [local, stored] = await Promise.all([fs.readFile(localPath), fs.readFile(targetPath)]);
+      conflict = !local.equals(stored);
+    }
+    if (backup || conflict) {
+      const location = await backupLocalMemory(context, localPath, localName, messages);
+      if (conflict) {
+        warnings.push(`Kept the home AGENTS.md and backed up the different local copy to ${location}.`);
+      }
     }
     await fs.rm(localPath, { recursive: true, force: true });
-    messages.push(`moved ${localName} into ${path.relative(context.devcenterRoot, targetPath)}`);
+    if (!conflict) {
+      messages.push(`moved ${localName} into ${path.relative(context.devcenterRoot, targetPath)}`);
+    }
   }
 }
 

@@ -202,6 +202,71 @@ test("ensure restores links for a known project and reports open tasks", async (
   assert.match(settled.messages[0], /"Known" attached/);
 });
 
+async function makeProjectWithLocalInstructions(instructions: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-ensure-"));
+  const home = await makeHome(root);
+  const project = await makeGitRepo(root, "Known");
+  const { storagePath } = await attachSidecar(project, home);
+  const local = path.join(project, "AGENTS.md");
+  const stored = path.join(storagePath, "AGENTS.md");
+  const backups = path.join(storagePath, ".backups");
+  await fs.writeFile(stored, "Home rules\n");
+  await fs.unlink(local);
+  await fs.writeFile(local, instructions);
+  return { root, home, project, local, stored, backups };
+}
+
+test("ensure backs up conflicting local instructions once before restoring the link", async () => {
+  const { home, project, local, stored, backups } = await makeProjectWithLocalInstructions("Local rules\n");
+  const result = await ensureSidecar(project, home);
+  const entries = await fs.readdir(backups);
+  assert.equal(entries.length, 1);
+  assert.equal(await fs.readFile(path.join(backups, entries[0], "AGENTS.md"), "utf8"), "Local rules\n");
+  assert.ok(result.warnings.some((warning) => warning.includes(entries[0])));
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.equal(await fs.realpath(local), await fs.realpath(stored));
+
+  const rerun = await ensureSidecar(project, home);
+  assert.deepEqual(rerun.warnings, []);
+  assert.deepEqual(await fs.readdir(backups), entries);
+});
+
+test("ensure preserves both copies when the backup directory is a symlink", async () => {
+  const { root, home, project, local, stored, backups } = await makeProjectWithLocalInstructions("Local rules\n");
+  const elsewhere = path.join(root, "elsewhere");
+  await fs.mkdir(elsewhere);
+  await fs.symlink(elsewhere, backups, "dir");
+
+  await assert.rejects(ensureSidecar(project, home), /Expected a backup directory/);
+  assert.deepEqual(await fs.readdir(elsewhere), []);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
+test("ensure refuses to turn a home link back to the local instructions into a loop", async () => {
+  const { home, project, local, stored } = await makeProjectWithLocalInstructions("Local rules\n");
+  await fs.unlink(stored);
+  await fs.symlink(local, stored);
+
+  await assert.rejects(ensureSidecar(project, home), /regular files/);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readlink(stored), local);
+});
+
+test("ensure skips backups for identical instructions and leaves unrelated links alone", async () => {
+  const { home, project, local, stored, backups } = await makeProjectWithLocalInstructions("Home rules\n");
+  const result = await ensureSidecar(project, home);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(await fs.realpath(local), await fs.realpath(stored));
+
+  await fs.unlink(local);
+  await fs.symlink("README.md", local);
+  const unexpected = await ensureSidecar(project, home);
+  assert.match(unexpected.warnings.join("\n"), /unexpected target/);
+  assert.equal(await fs.readlink(local), "README.md");
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
+});
+
 test("ensure prints project standards and context with a pointer to global standards", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-briefing-"));
   const home = await makeHome(root);
