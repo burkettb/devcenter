@@ -1,3 +1,4 @@
+import type { TaskSaved } from "../types";
 import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { Badge } from "../slate/core/Badge";
 import { Button } from "../slate/core/Button";
@@ -10,6 +11,7 @@ import { Input } from "../slate/forms/Input";
 import { Select } from "../slate/forms/Select";
 import { Textarea } from "../slate/forms/Textarea";
 import { createTask, deleteTask, updateTask } from "../lib/api";
+import { missingSummary } from "../lib/work";
 import { dispatchPrompt } from "../lib/dispatch";
 import { priorityRank, priorityTone, taskStatusLabels, taskStatusOrder } from "../lib/format";
 import type { ProjectTask, TaskChanges, TaskStatus } from "../types";
@@ -44,7 +46,7 @@ function TaskCard({ task, showProject, onOpen }: { task: BoardTask; showProject:
         {task.priority ? <Badge tone={priorityTone(task.priority)}>{task.priority}</Badge> : null}
       </span>
       <span className="dc-task-title">{task.title}</span>
-      {task.notes ? <span className="dc-task-notes">{task.notes}</span> : null}
+      {task.what || task.notes ? <span className="dc-task-notes">{task.what || task.notes}</span> : null}
       <span className="dc-task-foot">{showProject ? task.projectName : (task.branch ?? "")}</span>
     </button>
   );
@@ -57,7 +59,7 @@ function TaskDialog({
 }: {
   task: BoardTask;
   onClose: () => void;
-  onSaved: (projectId: string, tasks: ProjectTask[]) => void;
+  onSaved: TaskSaved;
 }) {
   const [title, setTitle] = useState(task.title);
   const [status, setStatus] = useState<TaskStatus>(task.status);
@@ -85,7 +87,8 @@ function TaskDialog({
     }
     try {
       setSaving(true);
-      onSaved(task.projectId, await deleteTask(task.projectPath, task.id));
+      const deletion = await deleteTask(task.projectPath, task);
+      onSaved(task.projectId, deletion.tasks, deletion);
       onClose();
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : "The task could not be deleted.");
@@ -108,12 +111,14 @@ function TaskDialog({
   if (branch !== (task.branch ?? "")) changes.branch = branch;
   if (notes !== (task.notes ?? "")) changes.notes = notes;
   const dirty = Object.keys(changes).length > 0;
+  const missing = missingSummary(task);
+  const incomplete = status !== task.status && status !== "inbox" && status !== "done" && missing.length > 0;
 
   async function save() {
     try {
       setSaving(true);
       setError("");
-      const tasks = await updateTask(task.projectPath, task.id, changes);
+      const tasks = await updateTask(task.projectPath, task, changes);
       onSaved(task.projectId, tasks);
       onClose();
     } catch (saveError) {
@@ -141,7 +146,7 @@ function TaskDialog({
           <Button variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!dirty}>
+          <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!dirty || incomplete}>
             Save Changes
           </Button>
         </>
@@ -153,6 +158,7 @@ function TaskDialog({
             {error}
           </Alert>
         ) : null}
+        {incomplete && <p role="status">In Tickets, add {missing.join(", ")} before scheduling.</p>}
         <Input label="Title" required value={title} onChange={(event) => setTitle(event.target.value)} />
         <div className="dc-form-row">
           <Select
@@ -187,34 +193,58 @@ export interface BoardProject {
   path: string;
 }
 
-function NewTaskDialog({
+export function NewTaskDialog({
   projects,
+  initialProject,
+  onCreated,
   onClose,
   onSaved
 }: {
   projects: BoardProject[];
+  initialProject?: string;
+  onCreated?: (project: string, id: string, status: TaskStatus) => void;
   onClose: () => void;
-  onSaved: (projectId: string, tasks: ProjectTask[]) => void;
+  onSaved: TaskSaved;
 }) {
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
+  const [projectId, setProjectId] = useState(initialProject || (projects.length === 1 ? projects[0].id : ""));
   const [title, setTitle] = useState("");
-  const [status, setStatus] = useState<TaskStatus>("next");
+  const [status, setStatus] = useState<TaskStatus>("inbox");
   const [priority, setPriority] = useState("medium");
+  const [what, setWhat] = useState("");
+  const [why, setWhy] = useState("");
+  const [doneWhen, setDoneWhen] = useState("");
+  const [testing, setTesting] = useState("");
+  const [blockedOn, setBlockedOn] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const project = projects.find((candidate) => candidate.id === projectId);
 
+  const checklist = doneWhen.split("\n").map((line) => line.trim()).filter(Boolean);
+  const missing = missingSummary({ what, why, done_when: checklist });
+  const incomplete = status !== "inbox" && missing.length > 0;
+
   async function save() {
-    if (!project) {
+    if (!project || incomplete) {
       return;
     }
     try {
       setSaving(true);
       setError("");
-      const created = await createTask(project.path, { title, status, priority, notes });
+      const created = await createTask(project.path, {
+        title,
+        status,
+        priority,
+        what: what.trim(),
+        why: why.trim(),
+        done_when: checklist,
+        blocked_on: status === "blocked" ? blockedOn : undefined,
+        testing: testing.split("\n").map((line) => line.trim()).filter(Boolean),
+        notes
+      });
       onSaved(project.id, created.tasks);
       onClose();
+      onCreated?.(project.id, created.taskId, status);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "The task could not be created.");
       setSaving(false);
@@ -224,24 +254,24 @@ function NewTaskDialog({
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={saving ? undefined : onClose}
       className="dc-task-dialog"
-      title="New Task"
-      description={project ? `${project.name} · .devcenter/tasks.yaml` : "Pick a project"}
+      title="New Ticket"
+      description={project?.name ?? "Pick a project"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!project || !title.trim()}>
-            Create Task
+          <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!project || !title.trim() || incomplete}>
+            Create Ticket
           </Button>
         </>
       }
     >
       <div className="dc-form">
         {error ? (
-          <Alert tone="danger" title="Task Could Not Be Created">
+          <Alert tone="danger" title="Ticket Could Not Be Created">
             {error}
           </Alert>
         ) : null}
@@ -249,11 +279,11 @@ function NewTaskDialog({
           <Select
             label="Project"
             value={projectId}
-            options={projects.map((candidate) => ({ value: candidate.id, label: candidate.name }))}
+            options={[{ value: "", label: "Choose a project" }, ...projects.map((candidate) => ({ value: candidate.id, label: candidate.name }))]}
             onChange={(event) => setProjectId(event.target.value)}
           />
         ) : null}
-        <Input label="Title" required autoFocus value={title} onChange={(event) => setTitle(event.target.value)} />
+        <Input label="Title" required data-initial-focus value={title} onChange={(event) => setTitle(event.target.value)} />
         <div className="dc-form-row">
           <Select
             label="Status"
@@ -268,7 +298,15 @@ function NewTaskDialog({
             onChange={(event) => setPriority(event.target.value)}
           />
         </div>
-        <Textarea label="Notes" rows={5} value={notes} onChange={(event) => setNotes(event.target.value)} />
+        {status === "blocked" && <Input label="Waiting on" value={blockedOn} onChange={(event) => setBlockedOn(event.target.value)} />}
+        {missing.length > 0 && <p className="dc-meta" role="status">{incomplete ? "To schedule, add" : "Inbox drafts can wait for"} {missing.join(", ")}.</p>}
+        <Textarea label="What" rows={2} value={what} onChange={(event) => setWhat(event.target.value)} />
+        <Textarea label="Why" rows={2} value={why} onChange={(event) => setWhy(event.target.value)} />
+        <Textarea label="Done when" rows={2} value={doneWhen} helpText="One per line." onChange={(event) => setDoneWhen(event.target.value)} />
+        <details className="dc-extra"><summary>Testing and agent notes</summary>
+        <Textarea label="Testing" rows={2} helpText="Optional. One step per line." value={testing} onChange={(event) => setTesting(event.target.value)} />
+        <Textarea label="Agent notes" rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} />
+        </details>
       </div>
     </Dialog>
   );
@@ -282,7 +320,7 @@ function TriageDialog({
 }: {
   tasks: BoardTask[];
   onClose: () => void;
-  onSaved: (projectId: string, tasks: ProjectTask[]) => void;
+  onSaved: TaskSaved;
 }) {
   // Snapshot the queue so tasks leaving the inbox don't reshuffle it mid-triage.
   const [queue] = useState(tasks);
@@ -294,6 +332,10 @@ function TriageDialog({
 
   async function act(action: "accept" | "next" | "delete" | "skip" | "back") {
     if (!task || busy) {
+      return;
+    }
+    if ((action === "next" || action === "accept") && missingSummary(task).length) {
+      setError("Add the missing summary in Tickets before scheduling.");
       return;
     }
     if (action === "back") {
@@ -308,11 +350,12 @@ function TriageDialog({
     try {
       setBusy(true);
       setError("");
-      const next =
-        action === "delete"
-          ? await deleteTask(task.projectPath, task.id)
-          : await updateTask(task.projectPath, task.id, { status: action === "accept" ? "backlog" : "next" });
-      onSaved(task.projectId, next);
+      if (action === "delete") {
+        const deletion = await deleteTask(task.projectPath, task);
+        onSaved(task.projectId, deletion.tasks, deletion);
+      } else {
+        onSaved(task.projectId, await updateTask(task.projectPath, task, { status: action === "accept" ? "backlog" : "next" }));
+      }
       setHandled((count) => count + 1);
       setIndex((current) => current + 1);
     } catch (actionError) {
@@ -385,7 +428,18 @@ function TriageDialog({
         <div className="dc-triage">
           <p className="dc-triage-title">{task.title}</p>
           {task.priority ? <Badge tone={priorityTone(task.priority)}>{task.priority}</Badge> : null}
-          {task.notes ? <p className="dc-triage-notes">{task.notes}</p> : <p className="dc-subtle">No notes.</p>}
+          {task.flag ? <p>{task.flag}</p> : null}
+          {task.what ? (
+            <p>
+              <strong>What:</strong> {task.what}
+            </p>
+          ) : null}
+          {task.why ? (
+            <p>
+              <strong>Why:</strong> {task.why}
+            </p>
+          ) : null}
+          {!task.what && task.notes ? <p className="dc-triage-notes">{task.notes}</p> : null}
         </div>
       ) : (
         <p className="dc-subtle">Every task in this pass has been handled or skipped.</p>
@@ -404,7 +458,7 @@ export function TaskBoard({
   showProjectFilter?: boolean;
   /** Projects a new task can be created in; hides the button when empty. */
   projects?: BoardProject[];
-  onTaskSaved: (projectId: string, tasks: ProjectTask[]) => void;
+  onTaskSaved: TaskSaved;
 }) {
   const [mode, setMode] = useState<BoardMode>("board");
   const [showDone, setShowDone] = useState(false);
@@ -477,8 +531,12 @@ export function TaskBoard({
       return;
     }
     try {
+      if (status !== "inbox" && status !== "done" && missingSummary(task).length) {
+        setMoveError("Add the missing summary in Tickets before scheduling.");
+        return;
+      }
       setMoveError("");
-      onTaskSaved(task.projectId, await updateTask(task.projectPath, task.id, { status }));
+      onTaskSaved(task.projectId, await updateTask(task.projectPath, task, { status }));
     } catch (error) {
       setMoveError(error instanceof Error ? error.message : "The task could not be moved.");
     }

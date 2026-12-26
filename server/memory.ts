@@ -7,7 +7,9 @@ import {
   runGit,
   type SidecarResult
 } from "./sidecar";
+import { withFileLock, writeFileAtomic } from "./fileLock";
 import { refreshAllMaterializedStandards } from "./standards";
+import { checkSummary, missingSummary as missingFields } from "../src/lib/summary";
 import { nextTaskId } from "./taskIds";
 
 export const taskStatuses = ["inbox", "backlog", "next", "in_progress", "blocked", "done"] as const;
@@ -20,6 +22,30 @@ export interface TaskRecord {
   priority: string;
   branch: string;
   notes: string;
+}
+
+/** The plain-language half of a ticket, written for a person. */
+export interface TaskSummaryFields {
+  what?: string;
+  why?: string;
+  done_when?: string[];
+  blocked_on?: string;
+}
+
+function summaryFields(input: TaskSummaryFields): Record<string, unknown> {
+  return {
+    ...(input.blocked_on !== undefined ? { blocked_on: input.blocked_on.trim() } : {}),
+    ...(input.what ? { what: input.what } : {}),
+    ...(input.why ? { why: input.why } : {}),
+    ...(input.done_when?.length ? { done_when: input.done_when } : {})
+  };
+}
+
+function missingSummary(id: string, fields: TaskSummaryFields): string[] {
+  const missing = missingFields(fields).map((name) => "--" + name.toLowerCase().replace(" ", "-"));
+  return missing.length
+    ? [`${id} has no plain-language summary. Run \`devcenter task describe ${id}\` with ${missing.join(", ")}: one or two short sentences each, no jargon.`]
+    : [];
 }
 
 export interface ProjectSummary {
@@ -67,7 +93,7 @@ function normalizeTask(value: unknown): TaskRecord | undefined {
   }
 
   return {
-    id: typeof record.id === "string" ? record.id : "",
+    id: typeof record.id === "string" || typeof record.id === "number" ? String(record.id) : "",
     title,
     status: typeof record.status === "string" ? record.status : "backlog",
     priority: typeof record.priority === "string" ? record.priority : "medium",
@@ -99,11 +125,11 @@ async function readTaskFile(tasksPath: string): Promise<TaskRecord[]> {
 
 // Writes the raw records so fields DevCenter does not model (created, source, ...) survive.
 async function writeRawTasks(tasksPath: string, tasks: Array<Record<string, unknown>>): Promise<void> {
-  await fs.writeFile(tasksPath, YAML.stringify(tasks, { lineWidth: 100, minContentWidth: 0 }), "utf8");
+  await writeFileAtomic(tasksPath, YAML.stringify(tasks, { lineWidth: 100, minContentWidth: 0 }));
 }
 
 function findRawTask(tasks: Array<Record<string, unknown>>, taskId: string): Record<string, unknown> | undefined {
-  return tasks.find((task) => typeof task.id === "string" && task.id.toLowerCase() === taskId.toLowerCase());
+  return tasks.find((task) => String(task.id ?? "").toLowerCase() === taskId.toLowerCase());
 }
 
 function assertStatus(status: string): void {
@@ -133,14 +159,14 @@ export async function listTasks(projectPathInput = ".", devcenterRootInput?: str
   return result(context.projectName, context.projectPath, context.storagePath, messages);
 }
 
-export interface AddTaskOptions {
+export interface AddTaskOptions extends TaskSummaryFields {
   priority?: string;
   status?: string;
   notes?: string;
   branch?: string;
 }
 
-export async function addTask(
+async function addTaskUnlocked(
   projectPathInput: string,
   title: string,
   options: AddTaskOptions = {},
@@ -157,6 +183,7 @@ export async function addTask(
   const status = options.status ?? "inbox";
   assertStatus(status);
 
+  checkSummary({ ...options, status });
   const existingIds = rawTasks.map((entry) => (typeof entry.id === "string" ? entry.id : ""));
   const task: TaskRecord = {
     id: nextTaskId(context.projectName, existingIds),
@@ -166,13 +193,37 @@ export async function addTask(
     branch: options.branch ?? "",
     notes: options.notes ?? ""
   };
-  rawTasks.push({ ...task });
+  const { id, title: taskTitle, ...rest } = task;
+  rawTasks.push({ id, title: taskTitle, ...summaryFields(options), ...rest, updated: new Date().toISOString() });
   await writeRawTasks(tasksPath, rawTasks);
 
-  return result(context.projectName, context.projectPath, context.storagePath, [`added ${formatTask(task)}`]);
+  return result(context.projectName, context.projectPath, context.storagePath, [`added ${formatTask(task)}`], missingSummary(task.id, options));
 }
 
-export async function setTaskStatus(
+/** Rewrite the plain-language half of a ticket. Notes are left alone. */
+async function describeTaskUnlocked(
+  projectPathInput: string,
+  taskId: string,
+  fields: TaskSummaryFields & { title?: string },
+  devcenterRootInput?: string
+): Promise<SidecarResult> {
+  const context = await createSidecarContext(projectPathInput, devcenterRootInput);
+  const tasksPath = path.join(context.devcenterTarget, "tasks.yaml");
+  const rawTasks = await readRawTasks(tasksPath);
+  const entry = findRawTask(rawTasks, taskId);
+  if (!entry) {
+    throw new Error(`No task with id "${taskId}" in ${tasksPath}.`);
+  }
+
+  const { id, title, what, why, done_when, blocked_on, ...rest } = entry;
+  const next = { ...({ what, why, done_when, blocked_on } as TaskSummaryFields), ...summaryFields(fields) };
+  checkSummary({ ...next, status: entry.status }, entry);
+  rawTasks[rawTasks.indexOf(entry)] = { id, title: fields.title?.trim() || title, ...summaryFields(next), ...rest, updated: new Date().toISOString() };
+  await writeRawTasks(tasksPath, rawTasks);
+  return result(context.projectName, context.projectPath, context.storagePath, [`described ${taskId}`], missingSummary(taskId, next));
+}
+
+async function setTaskStatusUnlocked(
   projectPathInput: string,
   taskId: string,
   status: string,
@@ -188,7 +239,9 @@ export async function setTaskStatus(
     throw new Error(`No task with id "${taskId}" in ${tasksPath}.`);
   }
 
+  checkSummary({ ...entry, status }, entry);
   entry.status = status;
+  entry.updated = new Date().toISOString();
   const notes = typeof entry.notes === "string" ? entry.notes : "";
   if (status === "done" && !notes.includes("Done ")) {
     entry.notes = notes ? `${notes} Done ${today()}.` : `Done ${today()}.`;
@@ -199,7 +252,7 @@ export async function setTaskStatus(
   return result(context.projectName, context.projectPath, context.storagePath, [`updated ${task ? formatTask(task) : taskId}`]);
 }
 
-export async function deleteTask(projectPathInput: string, taskId: string, devcenterRootInput?: string): Promise<SidecarResult> {
+async function deleteTaskUnlocked(projectPathInput: string, taskId: string, devcenterRootInput?: string): Promise<SidecarResult> {
   const context = await createSidecarContext(projectPathInput, devcenterRootInput);
   const tasksPath = path.join(context.devcenterTarget, "tasks.yaml");
   const rawTasks = await readRawTasks(tasksPath);
@@ -246,9 +299,19 @@ export async function sweepBacklogToInbox(
   const warnings: string[] = [];
   let total = 0;
   for (const target of targets) {
-    let rawTasks: Array<Record<string, unknown>>;
+    let moved: number;
     try {
-      rawTasks = await readRawTasks(target.tasksPath);
+      moved = await withFileLock(target.tasksPath, async () => {
+        const rawTasks = await readRawTasks(target.tasksPath);
+        const backlog = rawTasks.filter((task) => task.status === "backlog");
+        if (backlog.length > 0 && !options.dryRun) {
+          for (const task of backlog) {
+            task.status = "inbox";
+          }
+          await writeRawTasks(target.tasksPath, rawTasks);
+        }
+        return backlog.length;
+      });
     } catch (error) {
       if (options.all) {
         warnings.push(`${target.name}: skipped (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
@@ -257,18 +320,9 @@ export async function sweepBacklogToInbox(
       throw error;
     }
 
-    const backlog = rawTasks.filter((task) => task.status === "backlog");
-    if (backlog.length === 0) {
-      continue;
-    }
-
-    total += backlog.length;
-    messages.push(`${target.name}: ${backlog.length} backlog → inbox`);
-    if (!options.dryRun) {
-      for (const task of backlog) {
-        task.status = "inbox";
-      }
-      await writeRawTasks(target.tasksPath, rawTasks);
+    if (moved > 0) {
+      total += moved;
+      messages.push(`${target.name}: ${moved} backlog → inbox`);
     }
   }
 
@@ -374,6 +428,9 @@ export async function syncMemory(devcenterRootInput?: string, message?: string):
   const messages: string[] = [];
   const warnings: string[] = [];
   const memoryPaths = ["projects", "standards"];
+  if ((await readTextIfExists(path.join(devcenterRoot, "threads.yaml"))) !== undefined) {
+    memoryPaths.push("threads.yaml");
+  }
 
   // Re-materialize before committing so defaults/overlay edits reach every
   // project's snapshot in the same sync.
@@ -422,4 +479,40 @@ export async function syncMemory(devcenterRootInput?: string, message?: string):
   messages.push("Pushed DevCenter memory.");
 
   return result("", devcenterRoot, path.join(devcenterRoot, "projects"), messages, warnings);
+}
+
+export async function addTask(
+  projectPathInput: string,
+  title: string,
+  options: AddTaskOptions = {},
+  devcenterRootInput?: string
+): Promise<SidecarResult> {
+  return withFileLock(await taskFilePath(projectPathInput, devcenterRootInput), () => addTaskUnlocked(projectPathInput, title, options, devcenterRootInput));
+}
+
+export async function setTaskStatus(
+  projectPathInput: string,
+  taskId: string,
+  status: string,
+  devcenterRootInput?: string
+): Promise<SidecarResult> {
+  return withFileLock(await taskFilePath(projectPathInput, devcenterRootInput), () => setTaskStatusUnlocked(projectPathInput, taskId, status, devcenterRootInput));
+}
+
+export async function describeTask(
+  projectPathInput: string,
+  taskId: string,
+  fields: TaskSummaryFields & { title?: string },
+  devcenterRootInput?: string
+): Promise<SidecarResult> {
+  return withFileLock(await taskFilePath(projectPathInput, devcenterRootInput), () => describeTaskUnlocked(projectPathInput, taskId, fields, devcenterRootInput));
+}
+
+export async function deleteTask(projectPathInput: string, taskId: string, devcenterRootInput?: string): Promise<SidecarResult> {
+  return withFileLock(await taskFilePath(projectPathInput, devcenterRootInput), () => deleteTaskUnlocked(projectPathInput, taskId, devcenterRootInput));
+}
+
+async function taskFilePath(projectPathInput: string, devcenterRootInput?: string): Promise<string> {
+  const context = await createSidecarContext(projectPathInput, devcenterRootInput);
+  return path.join(context.devcenterTarget, "tasks.yaml");
 }

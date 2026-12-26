@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { changedSince, attentionQueue, linkedRows, missingSummary, rankTickets, rowsFor, threadUrl } from "../src/lib/work";
+import type { ThreadCard, WorkProject } from "../src/types";
+import { NowView } from "../src/views/NowView";
+import { TicketsView } from "../src/views/TicketsView";
+
+const projects: WorkProject[] = [
+  { id: "alpha", name: "Alpha", path: "alpha", tasks: [
+    { id: "1", title: "Wait for feedback", status: "blocked", flag: "Already fixed?", priority: "low" },
+    { id: "2", title: "Pick a date", status: "in_progress", flag: "Duplicate?" },
+    { id: "3", title: "Old ticket", status: "done", flag: "Old flag" }
+  ] },
+  { id: "beta", name: "Beta", path: "beta", tasks: [
+    { id: "1", title: "Write the guide", status: "in_progress", priority: "high" }
+  ] }
+];
+const thread: ThreadCard = {
+  id: "thread", title: "Planning", project: "alpha", kind: "", state: "needs_you",
+  summary: "", left_off: "", action_items: ["Choose a date."], loose_ends: [],
+  tasks: ["1"], updated: "2025-01-01", link: "[Planning](t3-thread://v2/example/one)"
+};
+const rows = rowsFor(projects);
+const noop = () => {};
+
+it("includes flagged work in both status counts and deduplicates the combined queue", () => {
+  const queue = attentionQueue(rows, [thread]);
+  assert.equal(queue.all.length, 2);
+  assert.equal(queue.flagged.length, 2);
+  assert.equal(queue.blocked.length, 1);
+  assert.equal(rows.slice().sort(rankTickets)[0].project.id, "beta");
+  const work = { projects, threads: [thread], generatedAt: "", warnings: [], threadsUnavailable: false, ticketsIncomplete: false };
+  const now = renderToStaticMarkup(createElement(NowView, { work, onFilter: noop, onOpenTicket: noop, onThreads: noop }));
+  const tickets = renderToStaticMarkup(createElement(TicketsView, { projects, threads: [thread], drafts: new Map(), onSaved: noop, onSelect: noop }));
+  assert.match(now, /In progress <strong>2/);
+  assert.match(tickets, /In Progress <span>2/);
+  assert.match(now, /Blocked <span>1/);
+  assert.match(tickets, /Blocked <span>1/);
+  assert.match(now, /May be outdated/);
+  assert.match(now, /Choose a date\./);
+});
+
+it("resolves local and qualified references without guessing ambiguous IDs", () => {
+  assert.equal(linkedRows(thread, rows)[0].project.id, "alpha");
+  assert.equal(linkedRows({ ...thread, tasks: ["beta/1"] }, rows)[0].project.id, "beta");
+  assert.deepEqual(linkedRows({ ...thread, project: "" }, rows), []);
+  assert.equal(threadUrl(thread.link), "t3-thread://v2/example/one");
+  assert.equal(threadUrl("t3-thread://v2/example/two"), "t3-thread://v2/example/two");
+  assert.equal(threadUrl("unrecognized"), undefined);
+});
+
+it("does not show a selected ticket that is outside the search results", () => {
+  const html = renderToStaticMarkup(createElement(TicketsView, {
+    projects, threads: [], drafts: new Map(), selected: { project: "beta", id: "1" },
+    query: "not found", onSelect: noop, onSaved: noop
+  }));
+  assert.doesNotMatch(html, /Write the guide|Confirm Delete|Copy Prompt/);
+  assert.deepEqual(missingSummary({ what: "Test", why: " ", done_when: [""] }), ["Why", "Done when"]);
+});
+
+it("places waiting decisions and blockers ahead of even high-priority cleanup", () => {
+  const cleanup = Array.from({ length: 35 }, (_, i) => ({
+    ...rows[1], task: { ...rows[1].task, id: String(i + 10), priority: "high" }
+  }));
+  const { all } = attentionQueue([...cleanup, rows[0]], [thread, { ...thread, id: "other" }]);
+  assert.equal(all.length, 3);
+  assert.ok(all.slice(0, 3).every((item) => "thread" in item || item.row.task.status === "blocked"));
+});
+
+it("uses recorded activity within a priority and flags changes after the handoff", () => {
+  const older = { ...rows[0], task: { ...rows[0].task, title: "A", created: "2024-04-01" } };
+  const newer = { ...rows[0], task: { ...rows[0].task, title: "Z", updated: "2025-03-01" } };
+  assert.deepEqual([older, newer, rows[3]].sort(rankTickets), [rows[3], newer, older]);
+  assert.equal(changedSince(thread, [newer]), true);
+  assert.equal(changedSince(thread, [older]), false);
+});

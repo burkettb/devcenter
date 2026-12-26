@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { attachSidecar } from "./sidecar";
 import { addTask, appendAgentLog, deleteTask, listProjects, listTasks, setTaskStatus, sweepBacklogToInbox, syncMemory } from "./memory";
 
+const summary = { what: "Try a restore", why: "Verify the backup", done_when: ["Files match"] };
 const execFileAsync = promisify(execFile);
 
 async function git(cwd: string, args: string[]): Promise<string> {
@@ -38,7 +39,7 @@ async function makeWorkspace(): Promise<{ root: string; devcenter: string; proje
 test("task add, list, and status transitions round-trip through tasks.yaml", async () => {
   const { devcenter, project } = await makeWorkspace();
 
-  const added = await addTask(project, "Ship the feature", { priority: "high" }, devcenter);
+  const added = await addTask(project, "Ship the feature", { ...summary, priority: "high" }, devcenter);
   assert.match(added.messages[0], /added \[inbox\] MA-001 Ship the feature \(high\)/);
 
   await addTask(project, "Second task", {}, devcenter);
@@ -78,7 +79,7 @@ test("log appends dated entries and groups same-day notes under one heading", as
 test("list summarizes attached projects with task counts", async () => {
   const { devcenter, project } = await makeWorkspace();
   await addTask(project, "Open work", {}, devcenter);
-  await addTask(project, "Blocked work", { status: "blocked" }, devcenter);
+  await addTask(project, "Blocked work", { ...summary, status: "blocked" }, devcenter);
 
   const listed = await listProjects(devcenter);
   assert.equal(listed.messages.length, 1);
@@ -127,7 +128,7 @@ test("attach links CLAUDE.md and materializes merged global standards in the sid
 test("task status changes keep fields the CLI does not model", async () => {
   const { devcenter, project } = await makeWorkspace();
   const tasksPath = path.join(devcenter, "projects", "My App", ".devcenter", "tasks.yaml");
-  await fs.writeFile(tasksPath, "- id: DC-007\n  title: Keep me\n  status: next\n  created: 2026-01-02\n  source: audit\n", "utf8");
+  await fs.writeFile(tasksPath, "- id: DC-007\n  title: Keep me\n  what: Check\n  why: Verify\n  done_when: Confirmed\n  status: next\n  created: 2026-01-02\n  source: audit\n", "utf8");
 
   await setTaskStatus(project, "DC-007", "in_progress", devcenter);
   const raw = await fs.readFile(tasksPath, "utf8");
@@ -153,8 +154,8 @@ test("task rm deletes one task", async () => {
 
 test("sweep moves backlog to the inbox, with dry-run and --all", async () => {
   const { devcenter, project } = await makeWorkspace();
-  await addTask(project, "Old idea", { status: "backlog" }, devcenter);
-  await addTask(project, "Active", { status: "next" }, devcenter);
+  await addTask(project, "Old idea", { ...summary, status: "backlog" }, devcenter);
+  await addTask(project, "Active", { ...summary, status: "next" }, devcenter);
 
   const dry = await sweepBacklogToInbox(project, { dryRun: true }, devcenter);
   assert.match(dry.messages.join("\n"), /Would move 1 task to the inbox/);
@@ -165,4 +166,12 @@ test("sweep moves backlog to the inbox, with dry-run and --all", async () => {
   const after = (await listTasks(project, devcenter)).messages.join("\n");
   assert.match(after, /\[inbox\] MA-001 Old idea/);
   assert.match(after, /\[next\] MA-002 Active/);
+});
+
+test("agents can capture an incomplete ticket but cannot schedule it until described", async () => {
+  const { devcenter, project } = await makeWorkspace();
+  await assert.rejects(addTask(project, "Draft", { status: "next" }, devcenter), /What, Why, Done when/);
+  await addTask(project, "Draft", { what: "Try a restore", done_when: [" "] }, devcenter);
+  await assert.rejects(setTaskStatus(project, "MA-001", "in_progress", devcenter), /Why, Done when/);
+  assert.match((await listTasks(project, devcenter)).messages[0], /inbox/);
 });

@@ -17,6 +17,7 @@ import {
   addTask,
   appendAgentLog,
   deleteTask,
+  describeTask,
   listProjects,
   listTasks,
   setTaskStatus,
@@ -33,6 +34,8 @@ import {
   uninstallService,
   type ServiceResult
 } from "./service";
+import { readThreads, saveThread } from "./work";
+import type { ThreadState } from "../src/types";
 
 function usage(): string {
   return `Usage: devcenter <command> [arguments] [options]
@@ -48,13 +51,20 @@ Project memory (run inside a project, or pass a path):
 
 Communication:
   task list                       Show open tasks for this project.
-  task add <title> [options]      Add a task to the inbox (--priority, --status, --notes, --branch).
+  task add <title> [options]      Add a task to the inbox (--what, --why, --blocked-on, --done-when,
+                                  --priority, --status, --branch; --notes holds agent detail).
+  task describe <id> [options]    Write the readable half of a ticket (--title, --what, --why,
+                                  --blocked-on, --done-when; repeat --done-when for more than one).
   task start <id>                 Mark a task in_progress.
   task done <id>                  Mark a task done.
   task set <id> <status>          Set any status (${taskStatuses.join(", ")}).
   task rm <id>                    Delete a task (the home repo's git history is the undo).
   task sweep [--all] [--dry-run]  Move backlog tasks to the inbox for triage
                                   (this project, or every project with --all).
+  thread list                     Show thread cards that are still open, across projects.
+  thread save <id> [options]      Record where a thread stands (--title, --project, --kind, --state,
+                                  --summary, --left-off, --link; repeat --action, --loose-end, --task).
+  thread settle <id>              Take a thread off the board.
   log <message>                   Append a dated note to this project's agent log.
 
 Board:
@@ -102,7 +112,7 @@ function takeOption(args: string[], names: string[]): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     if (names.includes(args[index])) {
       const value = args[index + 1];
-      if (value === undefined) {
+      if (value === undefined || value.startsWith("--")) {
         throw new Error(`${args[index]} requires a value.`);
       }
       args.splice(index, 2);
@@ -111,6 +121,65 @@ function takeOption(args: string[], names: string[]): string | undefined {
   }
 
   return undefined;
+}
+
+function takeOptions(args: string[], names: string[]): string[] | undefined {
+  const values: string[] = [];
+  for (let value = takeOption(args, names); value !== undefined; value = takeOption(args, names)) {
+    values.push(value);
+  }
+  return values.length > 0 ? values : undefined;
+}
+
+function takeSummary(args: string[]) {
+  return {
+    what: takeOption(args, ["--what"]),
+    blocked_on: takeOption(args, ["--blocked-on"]),
+    why: takeOption(args, ["--why"]),
+    done_when: takeOptions(args, ["--done-when"])
+  };
+}
+
+async function runThreadCommand(args: string[]): Promise<{ messages: string[]; warnings: string[] }> {
+  const [subcommand, ...rest] = args;
+  const { home } = await resolveDevCenterHome();
+  switch (subcommand) {
+    case "list":
+    case undefined: {
+      const open = (await readThreads(home)).filter((thread) => thread.state !== "settled");
+      return {
+        messages: open.length
+          ? open.map((thread) => `[${thread.state}] ${thread.id} ${thread.title}${thread.project ? ` (${thread.project})` : ""}`)
+          : ["No open thread cards."],
+        warnings: []
+      };
+    }
+    case "save": {
+      const changes = {
+        title: takeOption(rest, ["--title"]),
+        project: takeOption(rest, ["--project"]),
+        kind: takeOption(rest, ["--kind"]),
+        state: takeOption(rest, ["--state"]) as ThreadState | undefined,
+        summary: takeOption(rest, ["--summary"]),
+        left_off: takeOption(rest, ["--left-off"]),
+        link: takeOption(rest, ["--link"]),
+        action_items: takeOptions(rest, ["--action"]),
+        loose_ends: takeOptions(rest, ["--loose-end"]),
+        tasks: takeOptions(rest, ["--task"]),
+        updated: new Date().toISOString()
+      };
+      const [id = ""] = rest;
+      await saveThread(home, id, changes);
+      return { messages: [`saved thread ${id}`], warnings: [] };
+    }
+    case "settle": {
+      const [id = ""] = rest;
+      await saveThread(home, id, { state: "settled" });
+      return { messages: [`settled thread ${id}`], warnings: [] };
+    }
+    default:
+      throw new Error(`Unknown thread subcommand: ${subcommand}`);
+  }
 }
 
 async function runServiceCommand(args: string[]): Promise<ServiceResult> {
@@ -142,8 +211,18 @@ async function runTaskCommand(args: string[]): Promise<SidecarResult> {
       const status = takeOption(rest, ["--status"]);
       const notes = takeOption(rest, ["-n", "--notes"]);
       const branch = takeOption(rest, ["-b", "--branch"]);
+      const summary = takeSummary(rest);
       const title = rest.filter((arg) => !arg.startsWith("-")).join(" ");
-      return addTask(".", title, { priority, status, notes, branch });
+      return addTask(".", title, { priority, status, notes, branch, ...summary });
+    }
+    case "describe": {
+      const title = takeOption(rest, ["--title"]);
+      const summary = takeSummary(rest);
+      const [id] = rest;
+      if (!id || rest.length > 1) {
+        throw new Error(`task describe takes one task id. Quote option values that contain spaces.${rest.length > 1 ? ` Got: ${rest.join(" ")}` : ""}`);
+      }
+      return describeTask(".", id, { title, ...summary });
     }
     case "start": {
       const [id] = rest;
@@ -219,6 +298,10 @@ async function main(argv: string[]): Promise<number> {
       const result = await runTaskCommand(args);
       printResult(result);
       return result.exitCode;
+    }
+    case "thread": {
+      printResult(await runThreadCommand(args));
+      return 0;
     }
     case "log": {
       const message = args.join(" ");
