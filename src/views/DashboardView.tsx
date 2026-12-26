@@ -84,6 +84,7 @@ export function DashboardView({
     {
       key: "name",
       header: "Repository",
+      searchKeys: ["name", "path"],
       sortable: true,
       render: (row) => (
         <div className="dc-repo-cell">

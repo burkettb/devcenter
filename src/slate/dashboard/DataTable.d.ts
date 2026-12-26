@@ -6,6 +6,8 @@ export interface DataTableColumn<Row = any> {
   sortable?: boolean;
   /** Custom accessor used for sorting (defaults to row[key]). */
   sortValue?: (row: Row) => string | number;
+  /** Fields checked by toolbar search for a composite cell (defaults to key). */
+  searchKeys?: (keyof Row)[];
   align?: 'left' | 'right' | 'center';
   width?: number | string;
   /** Render tabular/mono cell text. */
@@ -44,3 +46,4 @@ export interface DataTableProps<Row = any> extends React.HTMLAttributes<HTMLDivE
   defaultSort?: { key: string; dir: 'asc' | 'desc' };
 }
 export function DataTable<Row = any>(props: DataTableProps<Row>): JSX.Element;
+export function searchTableRows<Row>(rows: Row[], columns: DataTableColumn<Row>[], query: string): Row[];
