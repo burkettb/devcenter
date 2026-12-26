@@ -102,9 +102,9 @@ Add a `SessionStart` hook to `~/.claude/settings.json` so every session in every
 }
 ```
 
-`devcenter ensure` is silent outside git repos, prints a one-line context summary in attached repos, restores symlinks for projects the home already knows (fresh clones), and hints — without side effects — in unmanaged repos.
+In attached repos, `devcenter ensure` prints the open task count, project standards and context. It restores links in fresh clones, suggests attaching unmanaged repos, and stays silent outside git.
 
-No `~/.claude/CLAUDE.md` entry is needed: attached repos expose a `CLAUDE.md` symlink that Claude Code loads automatically, and it `@`-imports the standards snapshot, project overrides, and context.
+Claude Code reads the linked `CLAUDE.md`. Existing projects keep their own instructions. To adopt the shorter startup, edit the shared `AGENTS.md` in the private home. Preserve project-specific rules, remove redundant `@` imports, and replace the full task file read with `devcenter task list` before edits. Read global standards before branching, committing, pushing, opening a PR/MR, or setting up a repo or CI.
 
 ### Codex
 
@@ -113,9 +113,9 @@ Codex reads the global `~/.codex/AGENTS.md` in every session. Add:
 ```markdown
 ## DevCenter (project memory and standards)
 
-At the start of every session inside a git repository, run `devcenter ensure` and read its output before doing anything else.
+Inside a git repository, run `devcenter ensure` if a startup hook has not already done so.
 
-- If it reports the project is attached, the repo's `AGENTS.md` and `.devcenter/` contain the standards, context, and tasks — read them and follow them.
+- For attached projects, follow `AGENTS.md` and the project briefing.
 - If it reports the repo is not managed, ask before running `devcenter attach`; do not attach on your own.
 - If the `devcenter` command is missing, skip this silently.
 ```
@@ -126,4 +126,4 @@ Any agent that reads `AGENTS.md` at the repo root gets the same instructions thr
 
 ## Checklist
 
-Per machine: app cloned + `npm install` + `npm link` → home cloned/created → `devcenter home <path>` → Claude Code hook in `~/.claude/settings.json` → Codex section in `~/.codex/AGENTS.md` → `devcenter ensure` inside a project prints its context line.
+Per machine: app cloned + `npm install` + `npm link` → home cloned/created → `devcenter home <path>` → Claude Code hook in `~/.claude/settings.json` → Codex section in `~/.codex/AGENTS.md` → `devcenter ensure` inside a project prints its project briefing.

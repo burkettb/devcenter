@@ -48,10 +48,8 @@ Nothing needs re-sharing when a new agent session (thread) starts on a managed p
 
 ## Communication protocol
 
-Agents working inside a managed project:
+Read-only questions need no task updates or handoff. Project standards override global standards.
 
-1. Read `.devcenter/global-standards.yaml`, then `.devcenter/standards.yaml`, then project metadata. Project standards override global.
-2. Claim tasks (`in_progress`) before working; mark them `done` after.
-3. Record discovered follow-ups as new tasks before finishing.
-4. Append a dated summary to `.devcenter/agent-log.md`.
-5. Run `devcenter sync` so updates reach GitHub.
+1. Before edits, run `devcenter task list` for open task summaries. Read the matching entries in `.devcenter/tasks.yaml` and claim the relevant task with `devcenter task start <id>`.
+2. After changes, mark finished tasks done and add follow-ups.
+3. Run `devcenter log "<summary>"` and `devcenter sync` to share the handoff.

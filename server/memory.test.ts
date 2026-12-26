@@ -106,10 +106,11 @@ test("attach links CLAUDE.md and materializes merged global standards in the sid
 
   const claude = await fs.lstat(path.join(project, "CLAUDE.md"));
   assert.equal(claude.isSymbolicLink(), true);
-  assert.equal(
-    await fs.readFile(path.join(project, "CLAUDE.md"), "utf8"),
-    await fs.readFile(path.join(project, "AGENTS.md"), "utf8")
-  );
+  const instructions = await fs.readFile(path.join(project, "AGENTS.md"), "utf8");
+  assert.equal(await fs.readFile(path.join(project, "CLAUDE.md"), "utf8"), instructions);
+  assert.match(instructions, /devcenter task list/);
+  assert.match(instructions, /global-standards\.yaml` before branching/);
+  assert.doesNotMatch(instructions, /^@\.devcenter\//m);
 
   // The snapshot is a generated regular file merging the app repo's defaults
   // with the home repo's overlay — not a symlink into the home repo.
