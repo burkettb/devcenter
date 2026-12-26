@@ -16,6 +16,7 @@ import type {
   TaskStatus
 } from "../src/types";
 import { collectGitState } from "./git";
+import { hasUnpushedCommits } from "../src/lib/unpushed";
 
 const taskStatuses: TaskStatus[] = ["inbox", "backlog", "next", "in_progress", "blocked", "done"];
 
@@ -505,7 +506,7 @@ function buildAttention(project: {
     attention.add("stashes");
   }
 
-  if ((project.git.ahead ?? 0) > 0) {
+  if (hasUnpushedCommits(project.git)) {
     attention.add("unpushed");
   }
 

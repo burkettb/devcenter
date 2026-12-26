@@ -1,10 +1,50 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { dashboardSignals, projectMatchesDashboardFilter } from "../src/lib/format";
 import { defaultStandards } from "./config";
 import { collectProject, displayPath, normalizeBranchIntents } from "./devcenter";
+
+test("Unpushed follows tracked branches across checkouts without changing HEAD counts", async (t) => {
+  const repo = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-unpushed-"));
+  t.after(() => fs.rm(repo, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+  git("init", "-b", "main");
+  git("config", "user.name", "DevCenter Test");
+  git("config", "user.email", "devcenter@example.com");
+  git("commit", "--allow-empty", "-m", "base");
+  git("remote", "add", "origin", ".");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("branch", "--set-upstream-to", "origin/main");
+  git("switch", "-c", "feature/topic", "--track", "origin/main");
+  git("commit", "--allow-empty", "-m", "local change");
+
+  async function snapshot() {
+    const project = await collectProject(repo, repo, defaultStandards);
+    return {
+      ahead: project.git.ahead,
+      matches: projectMatchesDashboardFilter(project, "unpushed"),
+      warns: project.attention.includes("unpushed"),
+      signals: dashboardSignals(project)
+    };
+  }
+
+  assert.deepEqual(await snapshot(), { ahead: 1, matches: true, warns: true, signals: ["ahead 1"] });
+  git("switch", "main");
+  const expected = { ahead: 0, matches: true, warns: true, signals: ["feature/topic ahead 1"] };
+  assert.deepEqual(await snapshot(), expected);
+  git("switch", "--detach");
+  assert.deepEqual(await snapshot(), { ...expected, ahead: undefined });
+  git("branch", "feature/variant", "feature/topic");
+  git("branch", "--set-upstream-to", "origin/main", "feature/variant");
+  assert.deepEqual((await snapshot()).signals, ["feature/topic ahead 1 (1 more)"]);
+  git("branch", "--unset-upstream", "feature/variant");
+  git("branch", "--unset-upstream", "feature/topic");
+  assert.deepEqual(await snapshot(), { ahead: undefined, matches: false, warns: false, signals: [] });
+});
 
 test("displayPath stays relative inside the scan root and uses ~ outside it", () => {
   const home = os.homedir();
