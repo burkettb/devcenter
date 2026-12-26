@@ -14,6 +14,7 @@ import { createTask, deleteTask, updateTask } from "../lib/api";
 import { missingSummary } from "../lib/work";
 import { dispatchPrompt } from "../lib/dispatch";
 import { priorityRank, priorityTone, taskStatusLabels, taskStatusOrder } from "../lib/format";
+import { triageActionForKey, type TriageAction } from "../lib/triage";
 import type { ProjectTask, TaskChanges, TaskStatus } from "../types";
 
 /** A task joined with the project it belongs to. */
@@ -330,7 +331,7 @@ function TriageDialog({
   const [handled, setHandled] = useState(0);
   const task = queue[index];
 
-  async function act(action: "accept" | "next" | "delete" | "skip" | "back") {
+  async function act(action: TriageAction) {
     if (!task || busy) {
       return;
     }
@@ -370,15 +371,7 @@ function TriageDialog({
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
-      const map: Record<string, "accept" | "next" | "delete" | "skip" | "back"> = {
-        a: "accept",
-        n: "next",
-        d: "delete",
-        s: "skip",
-        j: "skip",
-        k: "back"
-      };
-      const action = map[event.key];
+      const action = triageActionForKey(event);
       if (action) {
         event.preventDefault();
         void act(action);
