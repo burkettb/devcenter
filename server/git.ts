@@ -116,7 +116,9 @@ export function parseLocalBranches(value?: string): LocalGitBranch[] {
 
       if (upstream) {
         branch.upstream = upstream;
-        if (!tracking.gone) {
+        if (tracking.gone) {
+          branch.upstreamMissing = true;
+        } else {
           branch.ahead = tracking.ahead ?? 0;
           branch.behind = tracking.behind ?? 0;
         }

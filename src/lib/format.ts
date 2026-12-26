@@ -3,6 +3,7 @@ import type {
   BranchIntent,
   ComplianceIssue,
   GitDirtyFile,
+  GitState,
   LocalGitBranch,
   ProjectDocument,
   ProjectSummary,
@@ -241,11 +242,17 @@ export function branchIsStale(branch: LocalGitBranch): boolean {
 }
 
 export function formatAheadBehind(branch: LocalGitBranch): string {
-  const ahead = branch.ahead ?? 0;
-  const behind = branch.behind ?? 0;
-
   if (!branch.upstream) {
     return "No upstream";
+  }
+
+  if (branch.upstreamMissing) {
+    return "Upstream missing";
+  }
+
+  const { ahead, behind } = branch;
+  if (ahead === undefined || behind === undefined) {
+    return "Unknown";
   }
 
   if (ahead === 0 && behind === 0) {
@@ -253,6 +260,30 @@ export function formatAheadBehind(branch: LocalGitBranch): string {
   }
 
   return `${ahead} ahead / ${behind} behind`;
+}
+
+function currentBranch(git: GitState): LocalGitBranch | undefined {
+  return git.localBranches.find((branch) => branch.name === git.currentBranch);
+}
+
+export function branchTrackingMetric(git: GitState): { label: string; value: string } {
+  if (git.detachedHead) {
+    return { label: "HEAD", value: "Detached" };
+  }
+
+  if (git.ahead !== undefined && git.behind !== undefined) {
+    return { label: "Ahead / Behind", value: `${git.ahead} / ${git.behind}` };
+  }
+
+  const branch = currentBranch(git);
+  if (branch?.upstreamMissing) {
+    return { label: "Upstream", value: "Missing" };
+  }
+  if (branch && !branch.upstream) {
+    return { label: "Upstream", value: "Not set" };
+  }
+
+  return { label: "Ahead / Behind", value: git.isRepo ? "Unknown" : "—" };
 }
 
 export function formatCommitStats(commit: BranchCommit): string | undefined {
@@ -318,6 +349,10 @@ export function dashboardSignals(project: ProjectSummary): string[] {
 
   if (project.git.isRepo && project.git.remoteCount === 0) {
     signals.push("no remote");
+  }
+
+  if (currentBranch(project.git)?.upstreamMissing) {
+    signals.push("upstream missing");
   }
 
   if ((project.git.ahead ?? 0) > 0) {

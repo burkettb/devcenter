@@ -103,6 +103,7 @@ export interface LastCommit {
 export interface LocalGitBranch {
   name: string;
   upstream?: string;
+  upstreamMissing?: boolean;
   ahead?: number;
   behind?: number;
   lastCommitDate?: string;
