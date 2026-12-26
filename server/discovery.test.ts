@@ -213,6 +213,26 @@ test("Projects reports changes only in discovered worktrees sharing the selected
     assert.ok(!buildBranchMapRows(unavailable).some((row) => row.worktreePath === sibling));
   }
 
+  // The sibling can switch branches and move after Git lists it but before realpath runs.
+  const oldPath = await fs.realpath(sibling);
+  const destination = path.join(base, "relocated");
+  const alias = path.join(base, "dev-link");
+  await fs.symlink(root, alias);
+  const beforeMove = git("worktree", "list", "--porcelain", "-z");
+  assert.equal(buildBranchMapRows(clean).find((row) => row.name === "feature/search")?.worktreePath, oldPath);
+  git("-C", sibling, "switch", "-c", "feature/relocated");
+  git("worktree", "move", sibling, destination);
+  for (const dir of [sibling, path.join(alias, path.basename(sibling))]) {
+    const state = await collectWorktrees(main, [dir], beforeMove);
+    const duringMove = { ...clean, git: { ...clean.git, ...state } };
+    assert.equal(repoStateTone(duringMove).label, "Unknown");
+    const rows = buildBranchMapRows(duringMove);
+    assert.ok(!rows.some((row) => row.worktreePath === oldPath));
+    assert.equal(rows.find((row) => row.current)?.worktreePath, await fs.realpath(main));
+  }
+  git("worktree", "move", destination, sibling);
+  git("-C", sibling, "switch", "feature/search");
+
   // The old spelling can still resolve on case-insensitive filesystems.
   const renamed = path.join(root, "APP");
   await fs.rename(main, renamed);

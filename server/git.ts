@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import type {
   BranchCommit,
@@ -430,17 +431,25 @@ async function worktreeIdentity(dir: string) {
 }
 
 export async function collectWorktrees(repoPath: string, siblingPaths: string[], listing?: string) {
-  const registered = parseWorktrees(listing);
+  const listed = parseWorktrees(listing);
   const limit = GIT_DETAIL_LIMITS.worktrees;
-  if (!siblingPaths.length) return { worktrees: registered.slice(0, limit) };
-  if (!registered.length) return { worktrees: registered, worktreeListUnavailable: true };
+  if (!siblingPaths.length) return { worktrees: listed.slice(0, limit) };
+  if (!listed.length) return { worktrees: listed, worktreeListUnavailable: true };
 
   // Resolve only discovered paths. Never probe other paths from git's registry.
+  const unresolved = new Set<string>();
   const [current, ...siblings] = await Promise.all(
-    [repoPath, ...siblingPaths].map((dir) => realpath(dir).catch(() => undefined))
+    [repoPath, ...siblingPaths].map((dir) => realpath(dir).catch(async () => {
+      // A checkout may have moved since the listing. Git records the physical parent.
+      unresolved.add(dir);
+      const parent = await realpath(path.dirname(dir)).catch(() => undefined);
+      if (parent) unresolved.add(path.join(parent, path.basename(dir)));
+      return undefined;
+    }))
   );
+  const registered = listed.filter((tree) => !unresolved.has(tree.path));
   if (!current) return { worktrees: registered.slice(0, limit), worktreeListUnavailable: true };
-  let worktreeListUnavailable = siblings.includes(undefined);
+  let worktreeListUnavailable = unresolved.size > 0;
   const candidates = new Set(siblings.filter((dir) => dir !== undefined));
   candidates.delete(current);
 
