@@ -791,21 +791,25 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
 async function sharedExcludeWarning(projectPath: string): Promise<string | undefined> {
   const result = await runGit(projectPath, ["worktree", "list", "--porcelain", "-z"]);
   const unchecked = "Kept shared info/exclude entries because Git worktrees could not be checked.";
-  if (result.code !== 0 || !result.stdout.startsWith("worktree ")) {
+  if (result.code !== 0 || !result.stdout.endsWith("\0\0")) {
     return unchecked;
   }
 
-  for (const field of result.stdout.split("\0")) {
-    if (!field.startsWith("worktree ")) {
+  for (const record of result.stdout.split("\0\0")) {
+    const [field, ...details] = record.split("\0");
+    if (!record || details.includes("bare")) {
       continue;
+    }
+    if (!field.startsWith("worktree ")) {
+      return unchecked;
     }
     const checkout = field.slice("worktree ".length);
     if (checkout === projectPath) {
       continue;
     }
     try {
-      // A registered checkout may be on an unmounted drive.
-      await fs.stat(checkout);
+      // An empty mount point or a separate Git directory isn't a checkout.
+      await fs.stat(path.join(checkout, ".git"));
       for (const name of [...localMemoryPaths, claudeLocalName]) {
         if ((await lstatOptional(path.join(checkout, name)))?.isSymbolicLink()) {
           return `Kept shared info/exclude entries because another worktree still has a symlink at ${name}.`;
