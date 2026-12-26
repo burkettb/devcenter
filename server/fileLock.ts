@@ -53,18 +53,21 @@ async function acquire(lockPath: string, deadline: number): Promise<() => Promis
     heldHere.delete(token);
     throw error;
   } finally {
-    await fs.rm(draft, { force: true });
+    await removeOwn(draft);
   }
   return async () => {
-    try {
-      await fs.rm(lockPath, { force: true });
-    } catch (error) {
-      // The edit is already saved, so reporting a failure would invite a second one.
-      console.error(`Could not remove ${lockPath}: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      heldHere.delete(token);
-    }
+    await removeOwn(lockPath);
+    heldHere.delete(token);
   };
+}
+
+/** Never throws: failing here would strand the lock, or report a saved edit as failed and invite a second one. */
+async function removeOwn(filePath: string): Promise<void> {
+  try {
+    await fs.rm(filePath, { force: true });
+  } catch (error) {
+    console.error(`Could not remove ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** Each dead lock gets its own clearing lock, so a late waiter cannot delete the lock that replaced it. */

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { withFileLock } from "./fileLock";
 import { sweepBacklogToInbox } from "./memory";
 
@@ -58,7 +58,7 @@ test("a slow writer in another process keeps its lock until it dies", async () =
   const exited = new Promise((resolve) => child.on("exit", resolve));
   try {
     while (!(await fs.stat(`${file}.lock`).catch(() => undefined))) {
-      assert.equal(child.exitCode, null, "the writer should still be running");
+      assert.ok(child.exitCode === null && child.signalCode === null, "the writer should still be running");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     const old = new Date(Date.now() - 60 * 60_000);
@@ -84,6 +84,17 @@ test("an edit that was saved does not fail because its lock could not be removed
     return "saved";
   });
   assert.equal(result, "saved");
+});
+
+test("a failed cleanup does not leave the file locked", async () => {
+  const file = path.join(await tempDir(), "tasks.yaml");
+  const rm = mock.method(fs, "rm", async () => { throw new Error("no"); });
+  try {
+    assert.equal(await withFileLock(file, async () => "first"), "first");
+  } finally {
+    rm.mock.restore();
+  }
+  assert.equal(await withFileLock(file, async () => "second"), "second");
 });
 
 test("sweep waits for a write in progress instead of overwriting it", async () => {
