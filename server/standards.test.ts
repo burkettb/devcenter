@@ -350,6 +350,32 @@ test("ensure refuses an indirect reverse link to nested context before it become
   assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
 });
 
+test("ensure rejects dangling reverse links through directory aliases", async () => {
+  const { root, project, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const target = path.join(path.dirname(stored), ".devcenter", "notes", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(path.dirname(target));
+  const alias = path.join(root, "alias");
+  await fs.symlink(project, alias, "dir");
+  const reverse = path.join(alias, ".devcenter", "notes", "context.md");
+  await fs.symlink(reverse, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  await assert.rejects(fs.lstat(memory), /ENOENT/);
+  assert.equal(await fs.readlink(target), reverse);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
+
+  // The alias itself can also point to the not-yet-installed directory.
+  await fs.unlink(alias);
+  await fs.symlink(memory, alias, "dir");
+  await fs.unlink(target);
+  await fs.symlink(path.join(alias, "notes", "context.md"), target);
+  await assert.rejects(ensure(), /links back to the checkout/);
+  await assert.rejects(fs.lstat(memory), /ENOENT/);
+});
+
 test("ensure distinguishes a directory alias into local memory from an unrelated link", async () => {
   const { root, project, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
   const memory = path.join(project, ".devcenter");
@@ -372,6 +398,25 @@ test("ensure distinguishes a directory alias into local memory from an unrelated
   assert.equal((await ensure()).exitCode, 0);
   assert.equal(await fs.readFile(path.join(memory, "context.md"), "utf8"), "Shared context\n");
 });
+
+for (const missing of ["stored", "local"] as const) {
+  test(`ensure preserves instructions linked into local context when ${missing} AGENTS.md is missing`, async () => {
+    const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+    const memory = path.join(project, ".devcenter");
+    const context = path.join(memory, "context.md");
+    const link = missing === "stored" ? local : stored;
+    await fs.unlink(memory);
+    await fs.mkdir(memory);
+    await fs.rename(local, context);
+    await fs.unlink(stored);
+    await fs.symlink(context, link);
+
+    await assert.rejects(ensure(), /local AGENTS.md|links back to the checkout/);
+    assert.equal(await fs.readlink(link), context);
+    assert.equal(await fs.readFile(context, "utf8"), "Local rules\n");
+    await assert.rejects(fs.lstat(missing === "stored" ? stored : local), /ENOENT/);
+  });
+}
 
 test("ensure preserves instructions linked to local context through a stored reverse link", async () => {
   const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
@@ -445,7 +490,7 @@ test("ensure refuses to turn a home link back to the local instructions into a l
   await fs.unlink(stored);
   await fs.symlink(local, stored);
 
-  await assert.rejects(ensure(), /regular files/);
+  await assert.rejects(ensure(), /links back to the checkout/);
   assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
   assert.equal(await fs.readlink(stored), local);
 });

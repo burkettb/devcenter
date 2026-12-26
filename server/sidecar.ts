@@ -521,14 +521,50 @@ async function backupLocalMemory(localPath: string, label: string, messages: str
   return destination;
 }
 
+// Follow directory aliases before resolving "..". Even if the last few
+// components don't exist yet, installing the checkout link can create a cycle.
+async function checkLinkTargets(file: string, check: (target: string) => void): Promise<void> {
+  if (!(await lstatOptional(file))?.isSymbolicLink()) {
+    return;
+  }
+
+  const active = new Set<string>();
+  async function follow(link: string): Promise<string> {
+    if (active.has(link)) {
+      throw new Error(`Cyclic link at ${file}.`);
+    }
+    active.add(link);
+    const target = await fs.readlink(link);
+    const root = path.parse(target).root;
+    let current = root || path.dirname(link);
+    for (const part of target.slice(root.length).split(path.sep)) {
+      current = path.resolve(current, part);
+      check(current);
+      if ((await lstatOptional(current))?.isSymbolicLink()) {
+        current = await follow(current);
+      }
+    }
+    active.delete(link);
+    return current;
+  }
+
+  await follow(path.join(await fs.realpath(path.dirname(file)), path.basename(file)));
+}
+
 // Absorbing a real .devcenter can remove the target of an AGENTS.md symlink
 // or copy a second hard link to the same instructions into synced memory.
 async function checkInstructionLinks(context: SidecarContext, localMemory: string): Promise<void> {
   const local = path.join(context.projectPath, "AGENTS.md");
   const entry = await lstatOptional(local);
-  if (!entry || (!entry.isSymbolicLink() && entry.nlink === 1) || !(await lstatOptional(context.agentsTarget))) {
+  if (!entry || (!entry.isSymbolicLink() && entry.nlink === 1)) {
     return;
   }
+
+  await checkLinkTargets(local, (target) => {
+    if (target === localMemory || target.startsWith(localMemory + path.sep)) {
+      throw new Error(`Cannot absorb .devcenter because local AGENTS.md links through ${target}.`);
+    }
+  });
 
   const instructions = await fs.stat(local).catch((error) => {
     if (!isNotFound(error)) {
@@ -539,18 +575,6 @@ async function checkInstructionLinks(context: SidecarContext, localMemory: strin
     return;
   }
   const { dev, ino } = instructions;
-
-  // The final file can live outside .devcenter while a link in the chain
-  // would be removed along with the directory.
-  let link = local;
-  const visited = new Set<string>();
-  while (!visited.has(link) && (await fs.lstat(link)).isSymbolicLink()) {
-    visited.add(link);
-    link = path.resolve(path.dirname(link), await fs.readlink(link));
-    if (link.startsWith(localMemory + path.sep)) {
-      throw new Error(`Cannot absorb .devcenter because local AGENTS.md links through ${link}.`);
-    }
-  }
 
   async function checkDirectory(directory: string): Promise<void> {
     for (const name of await fs.readdir(directory)) {
@@ -568,34 +592,18 @@ async function checkInstructionLinks(context: SidecarContext, localMemory: strin
 
 // A stored link can look like an existing copy until its local target is
 // removed. Relinking the checkout then turns that same link into a cycle.
-async function checkStoredLinks(directory: string, checkout: string): Promise<void> {
+async function checkStoredLinks(context: SidecarContext, checkout: string): Promise<void> {
+  const directory = context.devcenterTarget;
   const memory = path.join(checkout, ".devcenter");
   const agents = path.join(checkout, "AGENTS.md");
   const isLocal = (target: string) => target === agents || target === memory || target.startsWith(memory + path.sep);
 
   async function checkLink(file: string): Promise<void> {
-    const seen = new Set<string>();
-    let link = file;
-    while ((await lstatOptional(link))?.isSymbolicLink()) {
-      if (seen.has(link)) {
-        throw new Error(`Cyclic stored link at ${file}.`);
+    await checkLinkTargets(file, (target) => {
+      if (isLocal(target)) {
+        throw new Error(`Stored file ${file} links back to the checkout at ${target}.`);
       }
-      seen.add(link);
-      const target = await fs.readlink(link);
-      // Resolve directory aliases before normalizing "..", keeping the last
-      // component intact so we can inspect each link in the chain.
-      const raw = path.isAbsolute(target) ? target : `${path.dirname(link)}${path.sep}${target}`;
-      const parent = await fs.realpath(path.dirname(raw)).catch((error) => {
-        if (isNotFound(error)) {
-          return path.dirname(raw);
-        }
-        throw error;
-      });
-      link = path.join(parent, path.basename(raw));
-      if (isLocal(link) || isLocal(path.resolve(raw))) {
-        throw new Error(`Stored file ${file} links back to the checkout at ${link}.`);
-      }
-    }
+    });
   }
 
   async function walk(dir: string): Promise<void> {
@@ -607,6 +615,11 @@ async function checkStoredLinks(directory: string, checkout: string): Promise<vo
         await walk(file);
       }
     }
+  }
+
+  await checkLink(context.agentsTarget);
+  if (!(await lstatOptional(directory))) {
+    return;
   }
 
   // Installing a checkout link can turn even a dangling nested link into a
@@ -629,9 +642,7 @@ async function absorbExistingMemory(context: SidecarContext, backup: boolean, me
   if ((await lstatOptional(localMemory))?.isDirectory()) {
     await checkInstructionLinks(context, localMemory);
   }
-  if (await lstatOptional(context.devcenterTarget)) {
-    await checkStoredLinks(context.devcenterTarget, checkout);
-  }
+  await checkStoredLinks(context, checkout);
   const tracked = await trackedMemoryPaths(context.projectPath);
 
   for (const localName of localMemoryPaths) {
