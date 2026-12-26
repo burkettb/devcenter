@@ -16,7 +16,7 @@ export function nextTaskId(projectName: string, existingIds: string[]): string {
   let highest = 0;
   let prefix: string | undefined;
   for (const id of existingIds) {
-    const match = /^([A-Za-z]+)-(\d+)$/.exec(id);
+    const match = /^([A-Za-z0-9]+)-(\d+)$/.exec(id);
     if (match) {
       prefix = match[1].toUpperCase();
       highest = Math.max(highest, Number(match[2]));
