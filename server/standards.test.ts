@@ -302,6 +302,56 @@ test("ensure rejects a stored .devcenter link back to local memory before changi
   await assert.rejects(fs.lstat(backups), /ENOENT/);
 });
 
+test("ensure preserves instructions linked to local context through a stored reverse link", async () => {
+  const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const context = path.join(memory, "context.md");
+  const reverse = path.join(path.dirname(stored), ".devcenter", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(memory);
+  await fs.rename(local, context);
+  await fs.symlink(".devcenter/context.md", local);
+  await fs.unlink(reverse);
+  await fs.symlink(context, reverse);
+
+  await assert.rejects(ensure(), /local AGENTS.md/);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.equal(await fs.readlink(reverse), context);
+});
+
+test("ensure preserves an instruction link that passes through local memory", async () => {
+  const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  await fs.unlink(memory);
+  await fs.mkdir(memory);
+  await fs.rename(local, path.join(project, "private.md"));
+  await fs.symlink("../private.md", path.join(memory, "context.md"));
+  await fs.symlink(".devcenter/context.md", local);
+
+  await assert.rejects(ensure(), /local AGENTS.md/);
+  assert.equal(await fs.readlink(local), ".devcenter/context.md");
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
+test("ensure refuses to stage local instructions through a nested hard link", async () => {
+  const { home, project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  await fs.unlink(memory);
+  await fs.mkdir(path.join(memory, "nested"), { recursive: true });
+  await fs.link(local, path.join(memory, "nested", "rules.md"));
+  const paths = ["--", "projects", "standards"];
+  await git(home, ["add", ...paths]);
+  const before = await git(home, ["write-tree"]);
+
+  await assert.rejects(ensure(), /local AGENTS.md/);
+  await git(home, ["add", ...paths]);
+  assert.equal(await git(home, ["write-tree"]), before);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+});
+
 test("ensure refuses to absorb the checkout into itself through a home directory link", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-ensure-"));
   const home = await makeHome(root);

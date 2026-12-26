@@ -521,6 +521,51 @@ async function backupLocalMemory(localPath: string, label: string, messages: str
   return destination;
 }
 
+// Absorbing a real .devcenter can remove the target of an AGENTS.md symlink
+// or copy a second hard link to the same instructions into synced memory.
+async function checkInstructionLinks(context: SidecarContext, localMemory: string): Promise<void> {
+  const local = path.join(context.projectPath, "AGENTS.md");
+  const entry = await lstatOptional(local);
+  if (!entry || (!entry.isSymbolicLink() && entry.nlink === 1) || !(await lstatOptional(context.agentsTarget))) {
+    return;
+  }
+
+  const instructions = await fs.stat(local).catch((error) => {
+    if (!isNotFound(error)) {
+      throw error;
+    }
+  });
+  if (!instructions?.isFile()) {
+    return;
+  }
+  const { dev, ino } = instructions;
+
+  // The final file can live outside .devcenter while a link in the chain
+  // would be removed along with the directory.
+  let link = local;
+  const visited = new Set<string>();
+  while (!visited.has(link) && (await fs.lstat(link)).isSymbolicLink()) {
+    visited.add(link);
+    link = path.resolve(path.dirname(link), await fs.readlink(link));
+    if (link.startsWith(localMemory + path.sep)) {
+      throw new Error(`Cannot absorb .devcenter because local AGENTS.md links through ${link}.`);
+    }
+  }
+
+  async function checkDirectory(directory: string): Promise<void> {
+    for (const name of await fs.readdir(directory)) {
+      const file = path.join(directory, name);
+      const stats = await fs.lstat(file);
+      if (stats.isDirectory()) {
+        await checkDirectory(file);
+      } else if (stats.dev === dev && stats.ino === ino) {
+        throw new Error(`Cannot absorb .devcenter because ${file} contains the local AGENTS.md instructions.`);
+      }
+    }
+  }
+  await checkDirectory(localMemory);
+}
+
 async function absorbExistingMemory(context: SidecarContext, backup: boolean, messages: string[], warnings: string[]): Promise<void> {
   const [checkout, storage] = await Promise.all([fs.realpath(context.projectPath), fs.realpath(context.storagePath)]);
   if (checkout === storage) {
@@ -528,12 +573,14 @@ async function absorbExistingMemory(context: SidecarContext, backup: boolean, me
   }
   // Check before absorbing AGENTS.md or removing the directory behind the link.
   const localMemory = path.join(context.projectPath, ".devcenter");
-  if (
-    (await lstatOptional(context.devcenterTarget))?.isSymbolicLink() &&
-    (await lstatOptional(localMemory))?.isDirectory() &&
-    (await fs.realpath(context.devcenterTarget)) === (await fs.realpath(localMemory))
-  ) {
-    throw new Error("The stored .devcenter links back to the checkout's .devcenter directory.");
+  if ((await lstatOptional(localMemory))?.isDirectory()) {
+    if (
+      (await lstatOptional(context.devcenterTarget))?.isSymbolicLink() &&
+      (await fs.realpath(context.devcenterTarget)) === (await fs.realpath(localMemory))
+    ) {
+      throw new Error("The stored .devcenter links back to the checkout's .devcenter directory.");
+    }
+    await checkInstructionLinks(context, localMemory);
   }
   const tracked = await trackedMemoryPaths(context.projectPath);
 
