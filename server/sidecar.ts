@@ -131,7 +131,8 @@ export async function runGit(cwd: string, args: string[]): Promise<CommandResult
 
 async function gitOutput(cwd: string, args: string[]): Promise<string | undefined> {
   const result = await runGit(cwd, args);
-  return result.code === 0 ? result.stdout.trim() : undefined;
+  // Git appends one newline. Other whitespace belongs to the path.
+  return result.code === 0 ? result.stdout.replace(/\n$/, "") : undefined;
 }
 
 async function gitTopLevel(projectPath: string): Promise<string | undefined> {
@@ -786,7 +787,46 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
   };
 }
 
-async function removeExcludeEntries(projectPath: string, messages: string[]): Promise<void> {
+// Git can silently omit a worktree when its registration is unreadable.
+// Check the registry itself without following a worktrees symlink.
+async function isOnlyWorktree(projectPath: string): Promise<boolean> {
+  const result = await runGit(projectPath, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
+  const dirs = result.stdout.replace(/\n$/, "").split("\n");
+  if (result.code !== 0 || dirs.length !== 2 || !dirs.every((dir) => path.isAbsolute(dir))) {
+    return false;
+  }
+
+  try {
+    const [current, common] = await Promise.all(dirs.map((dir) => fs.stat(dir, { bigint: true })));
+    if (!common.isDirectory() || current.dev !== common.dev || current.ino !== common.ino) {
+      return false;
+    }
+
+    const registry = path.join(dirs[1], "worktrees");
+    const stats = await lstatOptional(registry);
+    return !stats || (stats.isDirectory() && (await fs.readdir(registry)).length === 0);
+  } catch {
+    return false;
+  }
+}
+
+async function sharedExcludeWarning(projectPath: string): Promise<string | undefined> {
+  const { code, stdout } = await runGit(projectPath, ["worktree", "list", "--porcelain", "-z"]);
+  if (code !== 0 || !stdout.startsWith("worktree ") || !stdout.endsWith("\0\0")) {
+    return "Kept shared info/exclude entries because Git could not list worktrees.";
+  }
+
+  // Count registrations, even when a worktree is offline or two records share a path.
+  const registrations = stdout.split("\0\0").filter(Boolean);
+  if (registrations.length > 1) {
+    return "Kept shared info/exclude entries because another worktree is registered. Run devcenter detach --clean-exclude again when only one worktree remains.";
+  }
+  if (!(await isOnlyWorktree(projectPath))) {
+    return "Kept shared info/exclude entries because the worktree registry could not confirm this is the only checkout.";
+  }
+}
+
+async function removeExcludeEntries(projectPath: string, messages: string[], warnings: string[]): Promise<void> {
   const excludePath = await gitPath(projectPath, "info/exclude");
   if (!excludePath) {
     return;
@@ -797,10 +837,15 @@ async function removeExcludeEntries(projectPath: string, messages: string[]): Pr
     return;
   }
 
-  const lines = existing.split(/\r?\n/);
+  const lines = existing.split("\n");
   const managed = new Set(["AGENTS.md", "CLAUDE.md", ".devcenter/", ".devcenter"]);
-  const filtered = lines.filter((line) => !managed.has(line));
+  const filtered = lines.filter((line) => !managed.has(line.replace(/\r$/, "")));
   if (filtered.length !== lines.length) {
+    const warning = await sharedExcludeWarning(projectPath);
+    if (warning) {
+      warnings.push(warning);
+      return;
+    }
     await fs.writeFile(excludePath, filtered.join("\n"), "utf8");
     messages.push(`removed AGENTS.md, CLAUDE.md, and .devcenter/ from ${path.relative(projectPath, excludePath)}`);
   }
@@ -828,7 +873,7 @@ export async function detachSidecar(projectPathInput = ".", options: { devcenter
   }
 
   if (options.cleanExclude) {
-    await removeExcludeEntries(context.projectPath, messages);
+    await removeExcludeEntries(context.projectPath, messages, warnings);
   }
 
   return {

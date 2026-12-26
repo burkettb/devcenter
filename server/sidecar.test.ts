@@ -26,6 +26,7 @@ async function makeGitRepo(root: string, name: string): Promise<string> {
   const repo = path.join(root, name);
   await fs.mkdir(repo, { recursive: true });
   await git(repo, ["init"]);
+  await git(repo, ["config", "--local", "core.hooksPath", path.join(root, "no-hooks")]);
   await git(repo, ["config", "user.name", "DevCenter Test"]);
   await git(repo, ["config", "user.email", "devcenter@example.com"]);
   await fs.writeFile(path.join(repo, "README.md"), `# ${name}\n`, "utf8");
@@ -35,15 +36,7 @@ async function makeGitRepo(root: string, name: string): Promise<string> {
 }
 
 async function makeDevCenterRoot(root: string): Promise<string> {
-  const devcenter = path.join(root, "Private DevCenter");
-  await fs.mkdir(devcenter, { recursive: true });
-  await git(devcenter, ["init"]);
-  await git(devcenter, ["config", "user.name", "DevCenter Test"]);
-  await git(devcenter, ["config", "user.email", "devcenter@example.com"]);
-  await fs.writeFile(path.join(devcenter, "README.md"), "# Private DevCenter\n", "utf8");
-  await git(devcenter, ["add", "README.md"]);
-  await git(devcenter, ["commit", "-m", "init"]);
-  return devcenter;
+  return makeGitRepo(root, "Private DevCenter");
 }
 
 test("attach creates ignored sidecar symlinks and keeps project repo clean", async () => {
@@ -176,6 +169,230 @@ test("detach removes symlinks and optionally cleans exclude entries", async () =
   assert.doesNotMatch(exclude, /^AGENTS\.md$/m);
   assert.doesNotMatch(exclude, /^\.devcenter\/$/m);
   assert.equal(await fs.stat(path.join(devcenter, "projects", "DetachApp", "AGENTS.md")).then((stats) => stats.isFile()), true);
+});
+
+async function makeAttachedProject(t: test.TestContext, separateGitDir?: string) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "devcenter-sidecar-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const devcenter = await makeDevCenterRoot(root);
+  const project = await makeGitRepo(root, "Shared App");
+  if (separateGitDir) {
+    const gitDir = path.join(root, separateGitDir);
+    await fs.mkdir(path.dirname(gitDir), { recursive: true });
+    await git(project, ["init", "--separate-git-dir", gitDir]);
+  }
+  const exclude = path.resolve(project, await git(project, ["rev-parse", "--git-path", "info/exclude"]));
+  await fs.appendFile(exclude, "local-only.txt\r\n");
+  const original = await fs.readFile(exclude, "utf8");
+  await attachSidecar(project, devcenter);
+  return { root, project, exclude, original, options: { devcenterRoot: devcenter, cleanExclude: true } };
+}
+
+async function makeAttachedWorktrees(t: test.TestContext, separateGitDir?: string) {
+  const fixture = await makeAttachedProject(t, separateGitDir);
+  const linked = path.join(fixture.root, "Shared App café");
+  await git(fixture.project, ["worktree", "add", "--detach", linked]);
+  await attachSidecar(linked, fixture.options.devcenterRoot);
+  return { ...fixture, linked };
+}
+
+for (const kind of ["standalone", "linked"]) {
+  test(`detach preserves trailing spaces in a ${kind} checkout path`, async (t) => {
+    const { root, project, exclude, options } = await makeAttachedProject(t);
+    const target = `${project}  `;
+    const source = path.join(root, "Other App");
+    if (kind === "linked") {
+      await git(project, ["worktree", "add", "--detach", source]);
+    } else {
+      await makeGitRepo(root, "Other App");
+    }
+    // Attach before moving so a path parsing bug can't invalidate the fixture.
+    await attachSidecar(source, options.devcenterRoot);
+    if (kind === "linked") {
+      await git(project, ["worktree", "move", source, target]);
+    } else {
+      await fs.rename(source, target);
+    }
+    const attached = await fs.readFile(exclude, "utf8");
+    const nested = path.join(target, "sub dir");
+    await fs.mkdir(nested);
+
+    const result = await detachSidecar(nested, options);
+    assert.equal(result.projectPath, await fs.realpath(target));
+    for (const name of ["AGENTS.md", "CLAUDE.md", ".devcenter"]) {
+      await assert.rejects(fs.lstat(path.join(target, name)), /ENOENT/);
+      assert.ok((await fs.lstat(path.join(project, name))).isSymbolicLink());
+    }
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+    if (kind === "linked") {
+      assert.match(result.warnings.join("\n"), /another worktree is registered/);
+    } else {
+      assert.doesNotMatch(await fs.readFile(path.join(target, ".git", "info", "exclude"), "utf8"), /^AGENTS\.md$/m);
+    }
+  });
+}
+
+for (const first of ["main", "linked"]) {
+  test(`detach from the ${first} checkout keeps shared excludes until only one worktree remains`, async (t) => {
+    const { project, linked, exclude, original, options } = await makeAttachedWorktrees(t);
+    const attached = await fs.readFile(exclude, "utf8");
+
+    const [current, remaining] = first === "main" ? [project, linked] : [linked, project];
+    const result = await detachSidecar(current, options);
+    assert.equal(await git(remaining, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /another worktree/i);
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+    for (const name of ["AGENTS.md", "CLAUDE.md", ".devcenter"]) {
+      await assert.rejects(fs.lstat(path.join(current, name)), /ENOENT/);
+      assert.ok((await fs.lstat(path.join(remaining, name))).isSymbolicLink());
+    }
+
+    const last = await detachSidecar(remaining, options);
+    assert.match(last.warnings.join("\n"), /another worktree is registered/);
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+
+    await git(project, ["worktree", "remove", linked]);
+    const cleanup = await detachSidecar(project, options);
+    assert.deepEqual(cleanup.warnings, []);
+    assert.equal(await fs.readFile(exclude, "utf8"), original);
+  });
+}
+
+test("detach only checks shared excludes on request and protects a partial attachment", async (t) => {
+  const { project, linked, options } = await makeAttachedWorktrees(t);
+  await fs.unlink(path.join(linked, "AGENTS.md"));
+  await fs.unlink(path.join(linked, ".devcenter"));
+
+  const plain = await detachSidecar(project, { devcenterRoot: options.devcenterRoot });
+  assert.deepEqual(plain.warnings, []);
+  assert.equal(await git(linked, ["status", "--short"]), "");
+  const cleanup = await detachSidecar(project, options);
+  assert.match(cleanup.warnings.join("\n"), /another worktree is registered/);
+  assert.equal(await git(linked, ["status", "--short"]), "");
+});
+
+for (const state of ["stale", "locked", "replaced by another repo"]) {
+  test(`detach protects an offline worktree when its checkout is ${state}`, async (t) => {
+    const { project, linked, options } = await makeAttachedWorktrees(t);
+    const offline = `${linked}-offline`;
+    if (state !== "stale") {
+      await git(project, ["worktree", "lock", linked]);
+    }
+    await fs.rename(linked, offline);
+    if (state === "replaced by another repo") {
+      await git(project, ["init", linked]);
+    } else if (state === "locked") {
+      await fs.mkdir(linked);
+    }
+
+    const result = await detachSidecar(project, options);
+    assert.equal(await git(offline, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /another worktree is registered/);
+  });
+}
+
+for (const layout of ["matching filename", "sparse checkout"]) {
+  test(`detach protects a main checkout with a separate Git directory and a ${layout}`, async (t) => {
+    const { project, linked, options } = await makeAttachedWorktrees(t, "metadata/.git");
+    if (layout === "matching filename") {
+      await fs.writeFile(path.join(project, "..", "metadata", "README.md"), "Unrelated file\n");
+    } else {
+      await git(project, ["sparse-checkout", "set", "--no-cone", "/missing"]);
+    }
+    const result = await detachSidecar(linked, options);
+    assert.equal(await git(project, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /another worktree is registered/);
+  });
+}
+
+test("detach protects an offline worktree after repair registers its path twice", async (t) => {
+  const { project, linked, options } = await makeAttachedWorktrees(t);
+  const offline = `${linked}-offline`;
+  const replacement = `${linked}-replacement`;
+  await git(project, ["worktree", "add", "--detach", replacement]);
+  await git(project, ["worktree", "lock", linked]);
+  await fs.rename(linked, offline);
+  await fs.rename(replacement, linked);
+  await git(project, ["worktree", "repair", linked]);
+  const list = await git(project, ["worktree", "list", "--porcelain", "-z"]);
+  const paths = list.split("\0").filter((field) => field.startsWith("worktree "));
+  assert.equal(paths.length, 3);
+  assert.equal(new Set(paths).size, 2);
+
+  const result = await detachSidecar(project, options);
+  assert.equal(await git(offline, ["status", "--short"]), "");
+  assert.match(result.warnings.join("\n"), /another worktree is registered/);
+});
+
+for (const current of ["main", "linked"]) {
+  test(`detach from ${current} keeps excludes when Git omits a broken registration`, async (t) => {
+    const { project, linked, exclude, options } = await makeAttachedWorktrees(t);
+    const attached = await fs.readFile(exclude, "utf8");
+    const admin = await git(linked, ["rev-parse", "--absolute-git-dir"]);
+    await fs.unlink(path.join(admin, "gitdir"));
+    const [checkout, other] = current === "main" ? [project, linked] : [linked, project];
+    const result = await detachSidecar(checkout, options);
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+    assert.equal(await git(other, ["status", "--short"]), "");
+    assert.match(result.warnings.join("\n"), /Kept shared info\/exclude/);
+  });
+}
+
+for (const kind of ["file", "symlink", "dangling symlink", "unreadable directory"]) {
+  test(`detach keeps excludes when the registry check fails (${kind})`, async (t) => {
+    const { root, project, exclude, options } = await makeAttachedProject(t);
+    const attached = await fs.readFile(exclude, "utf8");
+    const registry = path.join(project, ".git", "worktrees");
+    if (kind === "file") {
+      await fs.writeFile(registry, "");
+    } else if (kind === "unreadable directory") {
+      await fs.mkdir(registry, { mode: 0 });
+      if (await fs.readdir(registry).then(() => true, () => false)) {
+        return t.skip("This process can read directories with mode 000.");
+      }
+    } else {
+      const target = path.join(root, "empty registry");
+      if (kind === "symlink") {
+        await fs.mkdir(target);
+      }
+      await fs.symlink(target, registry, "dir");
+    }
+    const result = await detachSidecar(project, options);
+    assert.equal(await fs.readFile(exclude, "utf8"), attached);
+    assert.match(result.warnings.join("\n"), /Kept shared info\/exclude/);
+  });
+}
+
+test("detach accepts an empty registry through a checkout alias with a separate Git directory", async (t) => {
+  const { root, project, exclude, original, options } = await makeAttachedProject(t, "Git metadata");
+  await fs.mkdir(path.join(root, "Git metadata", "worktrees"));
+  const alias = path.join(root, "Checkout alias");
+  await fs.symlink(project, alias, "dir");
+  const result = await detachSidecar(alias, options);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(await fs.readFile(exclude, "utf8"), original);
+});
+
+test("detach keeps excludes when Git cannot enumerate worktrees", async (t) => {
+  const { root, project, exclude, options } = await makeAttachedProject(t);
+  const attached = await fs.readFile(exclude, "utf8");
+  const bin = path.join(root, "test bin");
+  await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, "git"), `#!/bin/sh
+if [ "$1 $2" = "worktree list" ]; then exit 1; fi
+PATH="$ORIGINAL_PATH" exec git "$@"
+`, { mode: 0o755 });
+  const { stderr } = await execFileAsync(path.join(repoRoot, "scripts", "devcenter.mjs"), ["detach", "--clean-exclude"], {
+    cwd: project,
+    env: {
+      ...process.env,
+      DEVCENTER_HOME: options.devcenterRoot,
+      ORIGINAL_PATH: process.env.PATH,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`
+    }
+  });
+  assert.match(stderr, /Git could not list worktrees/);
+  assert.equal(await fs.readFile(exclude, "utf8"), attached);
 });
 
 test("commit stages and commits only the matching sidecar project", async () => {
