@@ -249,6 +249,20 @@ test("ensure keeps conflicting instructions private across sync staging, reruns 
   assert.equal(await git(home, ["write-tree"]), before);
 });
 
+test("ensure reports the backup path when invalid standards prevent linking", async () => {
+  const { home, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  await fs.writeFile(path.join(home, "standards", "global.yaml"), "invalid: [");
+
+  const failure = await ensure().catch((error: unknown) => error);
+  assert.ok(failure instanceof Error);
+  assert.match(failure.message, /Unparseable YAML/);
+  const [entry] = await fs.readdir(backups);
+  const backup = path.join(backups, entry, "AGENTS.md");
+  assert.equal(await fs.readFile(backup, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  assert.ok(failure.message.includes(backup));
+});
+
 test("ensure preserves both copies when the backup directory is a symlink", async () => {
   const { root, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
   const elsewhere = path.join(root, "elsewhere");

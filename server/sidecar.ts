@@ -665,6 +665,20 @@ async function repairSymlinkAfterBackup(
   messages.push(`repaired ${localName} symlink`);
 }
 
+// The CLI prints only the error on failure. Keep recovery paths visible even
+// when a later step fails after the local file has already been removed.
+async function withSidecarWarnings<T>(warnings: string[], run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (!warnings.length) {
+      throw error;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error([message, ...warnings].join("\n"), { cause: error });
+  }
+}
+
 export async function attachSidecar(projectPathInput = ".", devcenterRootInput?: string): Promise<SidecarResult> {
   const context = await createSidecarContext(projectPathInput, devcenterRootInput);
   const messages: string[] = [];
@@ -676,12 +690,14 @@ export async function attachSidecar(projectPathInput = ".", devcenterRootInput?:
   }
 
   await fs.mkdir(context.storagePath, { recursive: true });
-  await absorbExistingMemory(context, false, messages, warnings);
-  await ensureDefaultSidecarFiles(context, messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, "AGENTS.md"), context.agentsTarget, "file", messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, ".devcenter"), context.devcenterTarget, "dir", messages, warnings);
-  await ensureExcludeEntries(context.projectPath, messages);
+  await withSidecarWarnings(warnings, async () => {
+    await absorbExistingMemory(context, false, messages, warnings);
+    await ensureDefaultSidecarFiles(context, messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, "AGENTS.md"), context.agentsTarget, "file", messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, ".devcenter"), context.devcenterTarget, "dir", messages, warnings);
+    await ensureExcludeEntries(context.projectPath, messages);
+  });
 
   return {
     projectName: context.projectName,
@@ -813,12 +829,14 @@ export async function doctorSidecar(projectPathInput = ".", devcenterRootInput?:
   const warnings: string[] = [];
 
   await fs.mkdir(context.storagePath, { recursive: true });
-  await absorbExistingMemory(context, true, messages, warnings);
-  await ensureDefaultSidecarFiles(context, messages, warnings);
-  await repairSymlinkAfterBackup(context, "AGENTS.md", context.agentsTarget, "file", messages, warnings);
-  await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
-  await repairSymlinkAfterBackup(context, ".devcenter", context.devcenterTarget, "dir", messages, warnings);
-  await ensureExcludeEntries(context.projectPath, messages);
+  await withSidecarWarnings(warnings, async () => {
+    await absorbExistingMemory(context, true, messages, warnings);
+    await ensureDefaultSidecarFiles(context, messages, warnings);
+    await repairSymlinkAfterBackup(context, "AGENTS.md", context.agentsTarget, "file", messages, warnings);
+    await ensureSymlink(path.join(context.projectPath, claudeLocalName), context.agentsTarget, "file", messages, warnings);
+    await repairSymlinkAfterBackup(context, ".devcenter", context.devcenterTarget, "dir", messages, warnings);
+    await ensureExcludeEntries(context.projectPath, messages);
+  });
 
   return {
     projectName: context.projectName,
@@ -994,16 +1012,18 @@ export async function ensureSidecar(projectPathInput = ".", devcenterRootInput?:
   }
 
   const attach = await attachSidecar(projectPathInput, devcenterRootInput);
-  const didWork = attach.messages.some((message) => /^(linked|created|moved|repaired|replaced|refreshed)/.test(message));
-  const openTasks = await countOpenTasks(context.devcenterTarget);
-  const taskSummary = openTasks === undefined ? "" : ` — ${openTasks} open task${openTasks === 1 ? "" : "s"}`;
-  const messages = [
-    ...(didWork ? [`DevCenter: restored sidecar links for "${context.projectName}".`] : []),
-    `DevCenter: "${context.projectName}" attached${taskSummary}.`,
-    ...(await sessionBriefing(context.devcenterTarget))
-  ];
+  return withSidecarWarnings(attach.warnings, async () => {
+    const didWork = attach.messages.some((message) => /^(linked|created|moved|repaired|replaced|refreshed)/.test(message));
+    const openTasks = await countOpenTasks(context.devcenterTarget);
+    const taskSummary = openTasks === undefined ? "" : ` — ${openTasks} open task${openTasks === 1 ? "" : "s"}`;
+    const messages = [
+      ...(didWork ? [`DevCenter: restored sidecar links for "${context.projectName}".`] : []),
+      `DevCenter: "${context.projectName}" attached${taskSummary}.`,
+      ...(await sessionBriefing(context.devcenterTarget))
+    ];
 
-  return { ...attach, messages };
+    return { ...attach, messages };
+  });
 }
 
 // Session-start hooks cap injected output (Claude Code: 10,000 characters), so
