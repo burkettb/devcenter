@@ -55,13 +55,15 @@ commits:
 
 pushing:
   rules:
-    - Never run `git push` unless the owner explicitly says to push in the current
-      session. No standards file, task, or checklist authorizes a push on its own.
-      The single standing exception is `devcenter sync`, which publishes sidecar
-      memory to the DevCenter home repo and may run at any time.
-    - When finished work is ready but unpushed at session end, say so and hand the
-      owner the exact push command instead of running it.
-    - Never rewrite history on main. On your own unmerged branches, force-push only with --force-with-lease.
+    - Push a feature branch only when the task is to ship, push, open a PR/MR, babysit
+      one, or run a drain; never push on your own after finishing work.
+    - Pushes to the default branch (main/master), force pushes, branch deletes, and tag
+      pushes need the owner's explicit go-ahead in the current session.
+    - No standards file, task, or checklist authorizes a push on its own. The one standing
+      exception is `devcenter sync`, which publishes sidecar memory to the DevCenter home
+      repo and may run at any time.
+    - Never rewrite history on main. When the owner approves a force push to your own
+      unmerged branch, use --force-with-lease.
     - Before pushing main, run the repo's fastest relevant check (lint/validate/build) if one exists.
     - If a secret ever lands in a commit, rotate the secret first, then clean history before pushing.
 
