@@ -200,6 +200,17 @@ test("Projects reports changes only in discovered worktrees sharing the selected
   assert.ok(dashboardSignals(overBudget).includes("worktree status unknown"));
   assert.ok(!dashboardSignals(overBudget).some((signal) => signal.includes("feature/old")));
 
+  // Trimming the common directory can identify a different, existing directory.
+  const separate = path.join(base, "separate");
+  const linked = path.join(base, "linked");
+  const metadata = path.join(base, "metadata");
+  await mkdirp(metadata);
+  git("clone", "--template=", `--separate-git-dir=${metadata} `, main, separate);
+  git("-C", separate, "worktree", "add", "--detach", linked);
+  await fs.writeFile(path.join(linked, "untracked"), "new work");
+  const separateProject = await collectProject(separate, base, defaultStandards, true, [linked]);
+  assert.equal(projectMatchesDashboardFilter(separateProject, "dirty"), true);
+
   // A broken index fails status but leaves the worktree registered and discoverable.
   await fs.writeFile(path.join(git("-C", sibling, "rev-parse", "--absolute-git-dir"), "index"), "invalid");
   const unknown = await scan();

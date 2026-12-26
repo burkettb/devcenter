@@ -40,6 +40,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 1024 * 1024
   });
+  // A separate Git directory can end in whitespace. Strip only Git's line ending.
+  if (args.at(-1) === "--git-common-dir") return stdout.replace(/\n$/, "");
 
   return stdout.trim();
 }
