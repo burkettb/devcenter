@@ -302,6 +302,77 @@ test("ensure rejects a stored .devcenter link back to local memory before changi
   await assert.rejects(fs.lstat(backups), /ENOENT/);
 });
 
+test("ensure rejects a reverse context link before removing local memory or instructions", async () => {
+  const { project, local, stored, backups, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const context = path.join(memory, "context.md");
+  const target = path.join(path.dirname(stored), ".devcenter", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(memory);
+  await fs.writeFile(context, "Local context\n");
+  await fs.unlink(target);
+  const reverse = path.relative(path.dirname(target), context);
+  await fs.symlink(reverse, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(context, "utf8"), "Local context\n");
+  assert.equal(await fs.readlink(target), reverse);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+  assert.equal(await fs.readFile(stored, "utf8"), "Home rules\n");
+  await assert.rejects(fs.lstat(backups), /ENOENT/);
+
+  await fs.unlink(context);
+  await fs.symlink(target, context);
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readlink(context), target);
+  assert.equal(await fs.readlink(target), reverse);
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+});
+
+test("ensure refuses an indirect reverse link to nested context before it becomes cyclic", async () => {
+  const { root, project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const context = path.join(memory, "notes", "context.md");
+  const target = path.join(path.dirname(stored), ".devcenter", "notes", "context.md");
+  await fs.unlink(memory);
+  await fs.mkdir(path.dirname(target));
+  const alias = path.join(root, "alias");
+  await fs.symlink(context, alias);
+  await fs.symlink(alias, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  await assert.rejects(fs.lstat(memory), /ENOENT/);
+
+  await fs.mkdir(path.dirname(context), { recursive: true });
+  await fs.writeFile(context, "Nested context\n");
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(target, "utf8"), "Nested context\n");
+  assert.equal(await fs.readFile(local, "utf8"), "Local rules\n");
+});
+
+test("ensure distinguishes a directory alias into local memory from an unrelated link", async () => {
+  const { root, project, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
+  const memory = path.join(project, ".devcenter");
+  const target = path.join(path.dirname(stored), ".devcenter", "context.md");
+  const alias = path.join(root, "alias");
+  await fs.unlink(memory);
+  await fs.mkdir(path.join(memory, "notes"), { recursive: true });
+  await fs.writeFile(path.join(memory, "context.md"), "Local context\n");
+  await fs.symlink(path.join(memory, "notes"), alias, "dir");
+  await fs.unlink(target);
+  await fs.symlink(`${alias}/../context.md`, target);
+
+  await assert.rejects(ensure(), /links back to the checkout/);
+  assert.equal(await fs.readFile(target, "utf8"), "Local context\n");
+
+  await fs.unlink(alias);
+  await fs.mkdir(alias);
+  await fs.writeFile(path.join(root, "context.md"), "Shared context\n");
+  await fs.unlink(path.join(memory, "context.md"));
+  assert.equal((await ensure()).exitCode, 0);
+  assert.equal(await fs.readFile(path.join(memory, "context.md"), "utf8"), "Shared context\n");
+});
+
 test("ensure preserves instructions linked to local context through a stored reverse link", async () => {
   const { project, local, stored, ensure } = await makeProjectWithLocalInstructions("Local rules\n");
   const memory = path.join(project, ".devcenter");

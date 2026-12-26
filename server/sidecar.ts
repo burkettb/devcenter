@@ -566,6 +566,59 @@ async function checkInstructionLinks(context: SidecarContext, localMemory: strin
   await checkDirectory(localMemory);
 }
 
+// A stored link can look like an existing copy until its local target is
+// removed. Relinking the checkout then turns that same link into a cycle.
+async function checkStoredLinks(directory: string, checkout: string): Promise<void> {
+  const memory = path.join(checkout, ".devcenter");
+  const agents = path.join(checkout, "AGENTS.md");
+  const isLocal = (target: string) => target === agents || target === memory || target.startsWith(memory + path.sep);
+
+  async function checkLink(file: string): Promise<void> {
+    const seen = new Set<string>();
+    let link = file;
+    while ((await lstatOptional(link))?.isSymbolicLink()) {
+      if (seen.has(link)) {
+        throw new Error(`Cyclic stored link at ${file}.`);
+      }
+      seen.add(link);
+      const target = await fs.readlink(link);
+      // Resolve directory aliases before normalizing "..", keeping the last
+      // component intact so we can inspect each link in the chain.
+      const raw = path.isAbsolute(target) ? target : `${path.dirname(link)}${path.sep}${target}`;
+      const parent = await fs.realpath(path.dirname(raw)).catch((error) => {
+        if (isNotFound(error)) {
+          return path.dirname(raw);
+        }
+        throw error;
+      });
+      link = path.join(parent, path.basename(raw));
+      if (isLocal(link) || isLocal(path.resolve(raw))) {
+        throw new Error(`Stored file ${file} links back to the checkout at ${link}.`);
+      }
+    }
+  }
+
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        await checkLink(file);
+      } else if (entry.isDirectory()) {
+        await walk(file);
+      }
+    }
+  }
+
+  // Installing a checkout link can turn even a dangling nested link into a
+  // cycle. On an already linked checkout only check the session context.
+  await checkLink(directory);
+  if (await isExpectedSymlink(memory, directory)) {
+    await checkLink(path.join(directory, "context.md"));
+  } else {
+    await walk(directory);
+  }
+}
+
 async function absorbExistingMemory(context: SidecarContext, backup: boolean, messages: string[], warnings: string[]): Promise<void> {
   const [checkout, storage] = await Promise.all([fs.realpath(context.projectPath), fs.realpath(context.storagePath)]);
   if (checkout === storage) {
@@ -574,13 +627,10 @@ async function absorbExistingMemory(context: SidecarContext, backup: boolean, me
   // Check before absorbing AGENTS.md or removing the directory behind the link.
   const localMemory = path.join(context.projectPath, ".devcenter");
   if ((await lstatOptional(localMemory))?.isDirectory()) {
-    if (
-      (await lstatOptional(context.devcenterTarget))?.isSymbolicLink() &&
-      (await fs.realpath(context.devcenterTarget)) === (await fs.realpath(localMemory))
-    ) {
-      throw new Error("The stored .devcenter links back to the checkout's .devcenter directory.");
-    }
     await checkInstructionLinks(context, localMemory);
+  }
+  if (await lstatOptional(context.devcenterTarget)) {
+    await checkStoredLinks(context.devcenterTarget, checkout);
   }
   const tracked = await trackedMemoryPaths(context.projectPath);
 
