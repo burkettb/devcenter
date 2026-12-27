@@ -49,11 +49,11 @@ pushing:
     - Push a feature branch only when the task is to ship, push, open a PR/MR, babysit
       one, or run a drain. Never push on your own after finishing work.
     - Default-branch pushes, force pushes, branch deletes and tag pushes need the owner's
-      explicit go-ahead in the current session. Use --force-with-lease, and never rewrite
-      history on main.
+      explicit go-ahead in the current session. Never rewrite history on main. Use
+      --force-with-lease for approved force pushes to your own unmerged branch.
     - No standards file, task or checklist authorizes a push. The one exception is
       `devcenter sync`, which publishes private project memory and may run at any time.
-    - Before pushing main, run the repo's fastest relevant check.
+    - Before pushing main, run the repo's fastest relevant check if one exists.
     - If a secret lands in a commit, rotate it first, then clean history before pushing.
 
 branching:
@@ -67,7 +67,8 @@ branching:
 
 pull_requests:
   solo_repos:
-    - Optional. Open one when the change is risky, needs CI first, or is worth a record.
+    - Optional. Open one when the change is risky or far-reaching, needs CI
+      first, or is worth a record.
   shared_repos:
     - Always open a PR; never push directly to main.
   content:
@@ -83,7 +84,8 @@ gitignore:
     credentials*, secrets/, *.tfstate*, vault files, plus the stack's dependency, build
     and state folders.
   rules:
-    - Secrets never enter git. Use env vars, vault files or SOPS.
+    - Secrets never enter git. Use env vars, vault files or SOPS. Rotate leaked
+      secrets immediately.
     - DevCenter files (AGENTS.md, CLAUDE.md, .devcenter/) and personal ignores stay out of
       the tracked .gitignore. DevCenter hides its own through .git/info/exclude.
 
@@ -97,7 +99,7 @@ ci_cd:
     health checks fail.
   registry: Whatever fits the deploy target, such as GHCR or ECR.
   gates:
-    - Never merge on red.
+    - Merge only after CI passes.
     - Secrets always block. Critical and high security findings block, lower ones warn.
   conventions:
     - One workflow file per concern in .github/workflows/. Secrets live in GitHub Actions secrets.
@@ -108,7 +110,7 @@ context_logging:
   files:
     context.md: Goals, current state, known problems, next steps. Update when they change.
     decisions.md: Durable decisions with date and reason.
-    tasks.yaml: Follow-ups found along the way.
+    tasks.yaml: Every follow-up, added before the session ends.
     agent-log.md: A dated summary after sessions that changed something.
   rules:
     - Public docs describe the product and never mention DevCenter. A docs change lands in
