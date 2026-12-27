@@ -52,9 +52,9 @@ async function readShortlist(home: string, warnings: string[]): Promise<Shortlis
     const link = threadUrl(text(entry?.link));
     const ticket = text(entry?.ticket);
     const date = new Date(updated);
-    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(updated) && Number.isFinite(date.getTime())
-      && date.toISOString().slice(0, 10) === updated && date.getTime() <= Date.now() + 86_400_000;
-    const validTarget = link ? !ticket : !entry?.link && /^[^/]+\/[^/]+$/.test(ticket);
+    const validDate = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/.test(updated) && Number.isFinite(date.getTime())
+      && date.toISOString().slice(0, 10) === updated.slice(0, 10) && date.getTime() <= Date.now() + 86_400_000;
+    const validTarget = (!entry?.link || link) && (!entry?.ticket || /^[^/]+\/[^/]+$/.test(ticket)) && (link || ticket);
     if (!project || !title || !why || !Number.isInteger(minutes) || minutes < 15 || minutes > 60 || !validDate || !validTarget) {
       warnings.push(`Skipped shortlist.yaml item ${index + 1}. Check the summary, estimate (15–60 minutes), date and destination.`);
       continue;

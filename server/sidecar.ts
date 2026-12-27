@@ -1175,6 +1175,14 @@ export async function ensureSidecar(projectPathInput = ".", devcenterRootInput?:
       ...(await sessionBriefing(context.devcenterTarget))
     ];
 
+    if (await pathExists(path.join(context.devcenterRoot, "shortlist.yaml"))) {
+      messages.push(
+        "Up next: When handing off changes in T3, save a pending product decision with the real thread ID and link. " +
+        "Use devcenter thread save <id> --project <project> --title <title> --link <url> --state needs_you " +
+        "--action \"<one 15–60 minute step>\" --left-off \"<why it matters now>\" [--task <project/id>]. " +
+        "Update the same card when the ask changes. When resolved, use --state settle. Skip read-only sessions and omit sensitive details."
+      );
+    }
     return { ...attach, messages };
   });
 }

@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { setThreadState } from "../lib/api";
+import { shortlistRows } from "../lib/shortlist";
 import { Shortlist } from "../components/Shortlist";
 import { HandoffBody, HandoffDate, threadStateLabels } from "../components/Handoff";
 import { priorityRank, taskStatusLabels } from "../lib/format";
 import {
-  attentionQueue, changedSince, linkedRows, rankTickets, rowsFor, shortlistRows,
+  attentionQueue, changedSince, linkedRows, rankTickets, rowsFor,
   threadUrl, ticketAge, topActiveTicket, type Row, type TicketRef
 } from "../lib/work";
 import { Button } from "../slate/core/Button";
@@ -122,7 +123,7 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
       {preview.map((row) => <TicketLine filter={status} key={row.project.id + row.task.id} row={row} onOpen={onOpenTicket} />)}
     </section>;
   }
-  const suggestions = shortlistRows(work.shortlist ?? [], rows);
+  const suggestions = shortlistRows(work.shortlist ?? [], rows, work.threads);
   const queues = <>
     <header>
       {suggestions.length ? <h2>Work queues</h2> : <h1>Your move</h1>}
@@ -160,7 +161,7 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
   return <div className="dc-now">
     {suggestions.length ? <>
       <Shortlist suggestions={suggestions} onOpen={onOpenTicket} />
-      <details className="dc-queues" open={!suggestions.some(({ item, row }) => item.link || row)}>
+      <details className="dc-queues" open={!suggestions.some(({ item, row, stale }) => !stale && (item.link || row))}>
         <summary>Work queues and conversations</summary>
         {queues}
       </details>

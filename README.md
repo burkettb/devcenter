@@ -150,9 +150,13 @@ devcenter service uninstall
   ticket: photos/P-12
 ```
 
-Use either `ticket` (project folder and ticket ID) or `link` (a T3 conversation URL). Completed tickets drop out automatically. Remove a conversation suggestion when its decision is made. A thread link can point to an older discussion, independent of whether its handoff is hidden.
+Set `ticket` (project folder and ticket ID), `link` (a T3 conversation URL), or both. With both, the title opens the conversation and the ticket ID opens its details. Closing the ticket removes the suggestion. Undo brings it back. Hiding a handoff alone doesn't close a linked ticket.
 
-Keep `progress` factual or omit it. Use a percentage only for a known total. Refresh `updated` when you verify the recommendation. After seven days the board marks it as potentially outdated. Run `devcenter sync` to share changes across machines.
+Now recalculates up to four actions after edits, on return to the tab and every 20 seconds while visible. For conversation-only entries, a newer handoff replaces the ask or retires it if there's no longer a decision. Use a UTC timestamp like `2026-01-20T12:34:56Z` in `updated` to distinguish changes on the same day. Empty slots go to recent requests for a decision, then to clearly described tickets starting with Choose, Decide, Pick or Approve. These get a 15-minute review window. That's time to review the choice, not a prediction of how long the whole ticket will take.
+
+With `shortlist.yaml` present, `devcenter ensure` asks agents to save outstanding decisions when handing off changes and update the same conversation when resolved. An empty list (`[]`) enables this reminder without pinning any actions.
+
+Keep `progress` factual or omit it. Use a percentage only for a known total. Refresh `updated` when you verify the recommendation. After seven days saved actions move behind fresh ones and show their date. Automatic suggestions use local tickets and saved handoffs from the last week. They work without a shortlist file and never rewrite it or read live conversation history. Run `devcenter sync` to share saved changes across machines.
 
 **Work queues and conversations** opens below the list. With no suggestions, Now shows these queues directly. Focus prioritizes decisions linked to active work and urgent blockers. Double-check includes flagged blockers. Tickets sort across projects by priority, then recent activity when recorded. Opening a ticket from a queue keeps you in that queue.
 

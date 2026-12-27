@@ -181,14 +181,14 @@ describe("private shortlist", () => {
     await fs.writeFile(path.join(home, "shortlist.yaml"), YAML.stringify([
       { ...item, link, progress: "Two layouts" },
       { ...item, link: "javascript:alert(1)" },
-      { ...item, link, ticket: "demo/A-1" },
+      { ...item, link, ticket: "bad" },
       { ...item, link, minutes: -30 },
       { ...item, link, minutes: 5 },
       { ...item, link, minutes: 480 },
       { ...item, link, updated: "2999-01-01" },
       { ...item, link, updated: "2026-02-30" },
       { ...item, ticket: "A-1" },
-      { ...item, ticket: "demo/A-1", title: "Approve the guide" }
+      { ...item, link, ticket: "demo/A-1", updated: "2026-01-20T12:34:56Z", title: "Approve the guide" }
     ]));
     const work = await collectWork(home, []);
     assert.deepEqual(work.shortlist?.map(row => row.title), ["Choose the layout", "Approve the guide"]);

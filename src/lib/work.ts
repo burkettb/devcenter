@@ -1,4 +1,4 @@
-import type { ProjectTask, ShortlistItem, ThreadCard, WorkProject } from "../types";
+import type { ProjectTask, ThreadCard, WorkProject } from "../types";
 import { formatRelative, priorityRank } from "./format";
 
 export interface TicketRef {
@@ -46,17 +46,6 @@ export function rankTickets(a: Row, b: Row) {
   return priorityRank(a.task.priority) - priorityRank(b.task.priority) ||
     ticketTime(b.task) - ticketTime(a.task) ||
     a.task.title.localeCompare(b.task.title) || a.task.id.localeCompare(b.task.id);
-}
-
-// Keep the file order. Resolve tickets on each render so a status change or
-// Undo takes effect immediately, even before the next poll.
-export function shortlistRows(items: ShortlistItem[], rows: Row[]) {
-  return items.flatMap((item): { item: ShortlistItem; row?: Row }[] => {
-    if (!item.ticket) return [{ item }];
-    const matches = rows.filter(({ project, task }) => item.ticket === `${project.id}/${task.id}`);
-    if (matches.length === 1 && matches[0].task.status === "done") return [];
-    return [{ item, row: matches.length === 1 ? matches[0] : undefined }];
-  });
 }
 
 export function topActiveTicket(tickets: Row[]) {
