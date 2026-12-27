@@ -75,7 +75,7 @@ licensing:
     - Licensing decisions belong to the employer, not the agent.
 ```
 
-Objects deep-merge and arrays/scalars replace, so everything not listed (commits, pushing, gitignore, CI phases) inherits the defaults unchanged. Run `devcenter sync` after editing so every attached project's snapshot refreshes.
+Objects deep-merge and arrays/scalars replace, so everything not listed (commits, pushing, gitignore, CI shape) inherits the defaults unchanged. Run `devcenter sync` after editing so every attached project's snapshot refreshes.
 
 ## Wiring agents (per machine)
 

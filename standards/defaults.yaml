@@ -27,149 +27,92 @@ task_statuses:
 preferred_license: none
 
 licensing:
-  default: Closed. New repos get no LICENSE file — default copyright, all rights reserved.
+  default: Closed. New repos get no LICENSE file.
   rules:
-    - Never add a license file unprompted; opening a project up is a deliberate
-      per-project decision the owner makes explicitly.
-    - When a project does open up, pick the license then.
+    - Never add a license unprompted. Opening a project up is the owner's decision.
 
 commits:
   format: "Conventional Commits without scope: type: summary"
   types: [feat, fix, docs, chore, refactor, test, ci, perf, revert]
   rules:
-    - Summary is imperative, lowercase, no trailing period, under 72 chars.
-    - "No scopes — plain \"feat: add offsite backups\", never \"feat(k8s): ...\"."
-    - One logical change per commit; the repo must be in a working state after every commit.
-    - Do not mix refactoring with behavior changes in the same commit.
-    - Summary-only by default; add a body only when truly necessary. Durable rationale
-      belongs in docs or .devcenter/decisions.md, not commit bodies.
-    - Documentation that describes a change lands in the same working session; a separate
-      docs commit is fine.
+    - Summary is imperative, lowercase, no trailing period, under 72 characters.
+    - One logical change per commit, and the repo works after each one. Keep refactoring
+      separate from behavior changes.
+    - No body unless it's truly needed. Durable reasons go in docs or .devcenter/decisions.md.
   forbidden:
     - Vague summaries ("wip", "fixes", "updates").
-    - Committing generated artifacts, secrets, or local-only config.
-    - >-
-      Any AI attribution or AI tooling mention in commit messages — no
-      "Co-Authored-By: Claude ...", no "Generated with ...", no agent names in
-      subjects or bodies. Commit messages describe the change, not the tooling.
+    - Generated artifacts, secrets, or local-only config.
+    - AI attribution or any mention of AI tools or agents.
 
 pushing:
   rules:
     - Push a feature branch only when the task is to ship, push, open a PR/MR, babysit
-      one, or run a drain; never push on your own after finishing work.
-    - Pushes to the default branch (main/master), force pushes, branch deletes, and tag
-      pushes need the owner's explicit go-ahead in the current session.
-    - No standards file, task, or checklist authorizes a push on its own. The one standing
-      exception is `devcenter sync`, which publishes sidecar memory to the DevCenter home
-      repo and may run at any time.
-    - Never rewrite history on main. When the owner approves a force push to your own
-      unmerged branch, use --force-with-lease.
-    - Before pushing main, run the repo's fastest relevant check (lint/validate/build) if one exists.
-    - If a secret ever lands in a commit, rotate the secret first, then clean history before pushing.
+      one, or run a drain. Never push on your own after finishing work.
+    - Default-branch pushes, force pushes, branch deletes and tag pushes need the owner's
+      explicit go-ahead in the current session. Never rewrite history on main. Use
+      --force-with-lease for approved force pushes to your own unmerged branch.
+    - No standards file, task or checklist authorizes a push. The one exception is
+      `devcenter sync`, which publishes private project memory and may run at any time.
+    - Before pushing main, run the repo's fastest relevant check if one exists.
+    - If a secret lands in a commit, rotate it first, then clean history before pushing.
 
 branching:
   when_to_commit_to_main:
-    - Solo repo AND the change is small, low-risk, and lands in a single commit
-      (docs, typo fixes, config tweaks, routine dependency bumps).
+    - Solo repo and a small, low-risk change that fits in one commit.
   when_to_branch:
-    - Work spans multiple commits or sessions.
-    - Change is risky, experimental, or might be abandoned.
-    - Change should be validated or reviewed before it affects main (see pull_requests).
-    - Multiple agents or humans may touch the repo concurrently.
+    - Anything larger, risky, experimental, or shared with other people or agents.
   when_to_worktree:
-    - Use a git worktree (not branch switching) when work must proceed in parallel with
-      other work in the same repo — e.g. an agent runs a long task while you work, or a
-      quick fix is needed mid-feature.
-    - After creating a worktree, run `devcenter attach` inside it — sidecar links are
-      restored automatically and point at the same shared project memory.
-    - Claim a task in .devcenter/tasks.yaml (status in_progress, branch field) so
-      parallel threads do not collide on the same work.
-    - Remove worktrees when their branch merges; do not accumulate stale worktrees.
+    - Work runs in parallel with other work in the same repo. Run `devcenter attach` in
+      the new worktree, claim the task with its branch, and remove the worktree after merge.
 
 pull_requests:
   solo_repos:
-    - PRs are optional. Open one when the change has a large blast radius, needs CI to
-      validate before merge, or is worth a durable review record; otherwise merge locally.
+    - Optional. Open one when the change is risky or far-reaching, needs CI
+      first, or is worth a record.
   shared_repos:
     - Always open a PR; never push directly to main.
   content:
-    - Description opens with a plain-language Why (the problem, and why a reviewer should
-      care) and What (what the PR does), one or two sentences each, before any detail.
-    - After that, only sections that have content, such as the notable changes,
-      before/after screenshots for visual work, how it was verified, and anything the
-      reviewer must decide or do after merge. Readable in under a minute.
+    - Open with a plain-language Why (the problem) and What (what the PR does), one or
+      two sentences each.
+    - Then only the sections that have content, such as notable changes, before/after
+      screenshots, how it was verified, and what the reviewer must decide or do. Readable
+      in under a minute.
     - Delete the branch after merge.
 
 gitignore:
-  required_entries:
-    os_junk: [.DS_Store, Thumbs.db]
-    editors: [.vscode/, .idea/, "*.swp", "*.swo"]
-    secrets: [".env", ".env.*", "*.pem", "*.key", "credentials*", "secrets/"]
-    stack_artifacts: Ignore the stack's dependency/build/state dirs (node_modules/, dist/,
-      __pycache__/, .terraform/, "*.tfstate*", "*.retry", vault files, etc.).
+  required_entries: .DS_Store, editor folders and swap files, .env and .env.*, *.pem, *.key,
+    credentials*, secrets/, *.tfstate*, vault files, plus the stack's dependency, build
+    and state folders.
   rules:
-    - Secrets never enter git. Use env vars, vault files, or SOPS; if leaked, rotate immediately.
-    - Tracked .gitignore is product-facing only. DevCenter sidecar files (AGENTS.md,
-      CLAUDE.md, .devcenter/) are hidden via .git/info/exclude, never via tracked .gitignore.
-    - Personal/machine-local ignores (editor, ~/.gitignore_global entries) do not belong in
-      the repo's tracked .gitignore.
+    - Secrets never enter git. Use env vars, vault files or SOPS. Rotate leaked
+      secrets immediately.
+    - DevCenter files (AGENTS.md, CLAUDE.md, .devcenter/) and personal ignores stay out of
+      the tracked .gitignore. DevCenter hides its own through .git/info/exclude.
 
 ci_cd:
   provider: GitHub Actions
-  philosophy: One pattern for every stack and host — containerized or static site, Python
-    or JavaScript, cloud or self-hosted. The phases are universal; the steps inside them
-    are stack-specific. Build once — validate and promote the same immutable artifact
-    (tagged with the git SHA); upper environments never rebuild.
-  phases:
-    1_prepare:
-      purpose: Dependencies and security.
-      steps: [restore caches, install dependencies, dependency vulnerability scan, secret scan]
-    2_build_test:
-      purpose: Build artifacts and test source.
-      steps: [compile/build/transpile, lint, typecheck, unit tests, component tests]
-    3_package:
-      purpose: Create the delivery artifact.
-      steps: [build container image or versioned bundle, tag with git SHA, push to the
-          registry for the deploy target (e.g. GHCR or ECR)]
-    4_validate_package:
-      purpose: Test the artifact itself, not the source.
-      steps: [run the image or serve the bundle, container scan, health checks, smoke
-          tests, verify routes and behavior]
-    5_deploy_promote:
-      purpose: Ship and promote.
-      steps: [auto-deploy to dev from main, promote the same artifact to upper
-          environments with required approval (GitHub environments + reviewers), notify,
-          auto-rollback on failed health checks]
-  triggers:
-    pull_requests: Phases 1-2 only — fast feedback. New pushes cancel superseded runs.
-    main: Full pipeline, phases 1-5.
+  pull_requests: Install, scan dependencies and secrets, build, lint, typecheck and test.
+    A new push cancels the older run.
+  main: The same checks, then package one artifact tagged with the git SHA, test that
+    artifact (scan, health check, smoke test), deploy it to dev, and promote the same
+    artifact upward with approval. Never rebuild for a later environment. Roll back when
+    health checks fail.
+  registry: Whatever fits the deploy target, such as GHCR or ECR.
   gates:
-    - Never merge on red; CI must pass before a PR merges.
-    - Security scans block on critical/high findings; medium/low report as warnings.
-    - Secret detections always block, at any severity.
+    - Merge only after CI passes.
+    - Secrets always block. Critical and high security findings block, lower ones warn.
   conventions:
-    - Workflows live in .github/workflows/, one file per concern (ci.yaml, deploy.yaml).
-    - Notifications are GitHub-native (statuses, checks, releases); add per-repo webhooks
-      only when a real need appears.
-    - CI secrets live in GitHub Actions secrets, never in committed config.
+    - One workflow file per concern in .github/workflows/. Secrets live in GitHub Actions secrets.
+    - Use GitHub's own notifications.
 
 context_logging:
-  where: All durable project memory lives in the .devcenter/ sidecar, never only in chat.
+  where: Durable project memory lives in .devcenter/, never only in chat.
   files:
-    context.md: Goals, current state, known problems, next steps. Update when project state changes.
-    decisions.md: Durable technical/product decisions with date and rationale.
-    tasks.yaml: Every discovered follow-up becomes a task before the session ends.
-    agent-log.md: Dated handoff summary appended at the end of every working session.
+    context.md: Goals, current state, known problems, next steps. Update when they change.
+    decisions.md: Durable decisions with date and reason.
+    tasks.yaml: Every follow-up, added before the session ends.
+    agent-log.md: A dated summary after sessions that changed something.
   rules:
-    - Public docs (README, architecture) describe the product and never mention DevCenter.
-    - Sidecar memory describes how to work on the project (paths, intent, workflow, handoffs).
-    - Run `devcenter sync` at the end of a session so memory reaches GitHub.
-
-conventions:
-  commits: "Conventional commits without scope: type: summary, rarely a body. See `commits` for full rules."
-  documentation: Public docs stay product-facing and never mention DevCenter;
-    workflow notes live in sidecar memory.
-  tasks: Every discovered follow-up becomes a task in .devcenter/tasks.yaml before
-    the work ends.
-  agent_log: Agents append a dated summary to .devcenter/agent-log.md before
-    handing off.
+    - Public docs describe the product and never mention DevCenter. A docs change lands in
+      the same session as the change it describes.
+    - Run `devcenter sync` after memory changes.
