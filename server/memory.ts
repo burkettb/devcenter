@@ -431,6 +431,13 @@ export async function syncMemory(devcenterRootInput?: string, message?: string):
   if ((await readTextIfExists(path.join(devcenterRoot, "threads.yaml"))) !== undefined) {
     memoryPaths.push("threads.yaml");
   }
+  // A staged deletion still needs committing, but git add rejects its path.
+  const shortlist = await runGit(devcenterRoot, ["status", "--porcelain", "--", "shortlist.yaml"]);
+  const addPaths = [...memoryPaths];
+  if (shortlist.stdout.trim()) {
+    memoryPaths.push("shortlist.yaml");
+    if (!shortlist.stdout.startsWith("D ")) addPaths.push("shortlist.yaml");
+  }
 
   // Re-materialize before committing so defaults/overlay edits reach every
   // project's snapshot in the same sync.
@@ -443,7 +450,7 @@ export async function syncMemory(devcenterRootInput?: string, message?: string):
   const dirty = status.code === 0 && status.stdout.trim().length > 0;
 
   if (dirty) {
-    const add = await runGit(devcenterRoot, ["add", "--", ...memoryPaths]);
+    const add = await runGit(devcenterRoot, ["add", "--", ...addPaths]);
     if (add.code !== 0) {
       throw new Error(add.stderr || "git add failed");
     }

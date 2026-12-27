@@ -519,7 +519,10 @@ test("ensure prints project standards and context with a pointer to global stand
   await fs.writeFile(path.join(memory, "context.md"), "# Briefed Context\n\nShipping the widget API.\n", "utf8");
 
   const output = (await ensureSidecar(project, home)).messages.join("\n");
-  assert.doesNotMatch(output, /auto-load/);
+  assert.doesNotMatch(output, /auto-load|thread save/);
+  await fs.writeFile(path.join(home, "shortlist.yaml"), "[]\n");
+  const withShortlist = (await ensureSidecar(project, home)).messages.join("\n");
+  assert.match(withShortlist, /thread save .*--state needs_you .*--action .*--left-off .*--state settle/);
   assert.match(output, /Project standards \(\.devcenter\/standards\.yaml\):\ncommits:\n  format: conventional/);
   assert.match(output, /Project context \(\.devcenter\/context\.md\):\n# Briefed Context\n\nShipping the widget API\./);
   assert.match(output, /Read \.devcenter\/global-standards\.yaml before branching/);

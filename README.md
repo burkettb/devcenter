@@ -16,6 +16,8 @@ devcenter (this repo — the app)
 └── docs/                            ← product and setup docs
 
 your DevCenter home (private repo, e.g. devcenter-personal)
+├── shortlist.yaml                   ← suggested next actions, in order (optional)
+├── threads.yaml                     ← saved conversation handoffs (optional)
 ├── standards/global.yaml            ← environment overlay (what this environment does differently)
 └── projects/<name>/
     ├── AGENTS.md                    ← agent instructions + protocol
@@ -136,7 +138,27 @@ devcenter service uninstall
 
 `devcenter ensure` and `devcenter status` print the board URL, or a hint when it is not running. For development, `npm run dev` serves the same app with hot reload.
 
-**Now** puts decisions and blockers in Focus. Double-check lists flagged tickets, including flagged blockers. Tickets sort across projects by priority, then recent activity when recorded. Opening a ticket from Now keeps you in that queue.
+**Now** shows a short list of suggested actions. You or an agent can keep it in `shortlist.yaml` at the root of the private home. Put the most useful decision first. Give each row a stopping point that fits in 15–60 minutes.
+
+```yaml
+- project: Photo editor
+  title: Pick the default crop
+  why: Compare the two prints and choose the one that keeps everyone in frame.
+  minutes: 15
+  progress: Both samples printed · One choice left
+  updated: 2026-12-26
+  ticket: photos/P-12
+```
+
+Set `ticket` (project folder and ticket ID), `link` (a T3 conversation URL), or both. With both, the title opens the conversation and the ticket ID opens its details. Closing the ticket removes the suggestion. Undo brings it back. Hiding a handoff alone doesn't close a linked ticket.
+
+Now recalculates up to four actions after edits, on return to the tab and every 20 seconds while visible. For conversation-only entries, a newer handoff replaces the ask or retires it if there's no longer a decision. Use a UTC timestamp like `2026-01-20T12:34:56Z` in `updated` to distinguish changes on the same day. Empty slots go to recent requests for a decision, then to clearly described tickets starting with Choose, Decide, Pick or Approve. These get a 15-minute review window. That's time to review the choice, not a prediction of how long the whole ticket will take.
+
+With `shortlist.yaml` present, `devcenter ensure` asks agents to save outstanding decisions when handing off changes and update the same conversation when resolved. An empty list (`[]`) enables this reminder without pinning any actions.
+
+Keep `progress` factual or omit it. Use a percentage only for a known total. Refresh `updated` when you verify the recommendation. After seven days saved actions move behind fresh ones and show their date. Automatic suggestions use local tickets and saved handoffs from the last week. They work without a shortlist file and never rewrite it or read live conversation history. Run `devcenter sync` to share saved changes across machines.
+
+**Work queues and conversations** opens below the list. With no suggestions, Now shows these queues directly. Focus prioritizes decisions linked to active work and urgent blockers. Double-check includes flagged blockers. Tickets sort across projects by priority, then recent activity when recorded. Opening a ticket from a queue keeps you in that queue.
 
 **Tickets** keeps the project, search and selection in the URL. Use the arrow keys on the list or `j` and `k` to move. Unsaved edits survive switching tickets in the same tab until reload. If another editor changes the same field, review the saved value and your draft before replacing it. You can undo a deletion for ten minutes while the tab and server stay open. Reloading the tab clears the undo notice.
 

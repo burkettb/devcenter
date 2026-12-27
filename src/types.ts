@@ -65,8 +65,20 @@ export interface WorkProject {
   tasks: ProjectTask[];
 }
 
+export interface ShortlistItem {
+  project: string;
+  title: string;
+  why: string;
+  minutes: number;
+  progress?: string;
+  updated: string;
+  link?: string;
+  ticket?: string;
+}
+
 export interface WorkResponse {
   generatedAt: string;
+  shortlist?: ShortlistItem[];
   warnings: string[];
   projects: WorkProject[];
   threads: ThreadCard[];
