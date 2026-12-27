@@ -80,11 +80,12 @@ pull_requests:
 
 gitignore:
   required_entries: .DS_Store, editor folders and swap files, .env and .env.*, *.pem, *.key,
-    credentials*, secrets/, plus the stack's dependency, build and state folders.
+    credentials*, secrets/, *.tfstate*, vault files, plus the stack's dependency, build
+    and state folders.
   rules:
     - Secrets never enter git. Use env vars, vault files or SOPS.
-    - DevCenter files and personal ignores stay out of the tracked .gitignore. DevCenter
-      hides its own through .git/info/exclude.
+    - DevCenter files (AGENTS.md, CLAUDE.md, .devcenter/) and personal ignores stay out of
+      the tracked .gitignore. DevCenter hides its own through .git/info/exclude.
 
 ci_cd:
   provider: GitHub Actions
