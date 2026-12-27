@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { setThreadState } from "../lib/api";
+import { Shortlist } from "../components/Shortlist";
 import { HandoffBody, HandoffDate, threadStateLabels } from "../components/Handoff";
 import { priorityRank, taskStatusLabels } from "../lib/format";
-import { changedSince, ticketAge, attentionQueue, linkedRows, rankTickets, rowsFor, threadUrl, type Row, type TicketRef } from "../lib/work";
+import {
+  attentionQueue, changedSince, linkedRows, rankTickets, rowsFor, shortlistRows,
+  threadUrl, ticketAge, topActiveTicket, type Row, type TicketRef
+} from "../lib/work";
 import { Button } from "../slate/core/Button";
 import { Alert } from "../slate/feedback/Alert";
 import type { ThreadCard, ThreadState, WorkResponse } from "../types";
@@ -20,6 +24,7 @@ function Conversation({ thread, rows, onOpen, onChange }: {
   const url = threadUrl(thread.link);
   const hidden = thread.state === "settled";
   const decision = thread.state === "needs_you";
+  const active = decision && topActiveTicket(tickets);
   const action = decision && thread.action_items[0]?.replace(/https?:\/\/\S+/g, "").replace(/[: ]+$/, "");
   async function copyLink() {
     try {
@@ -36,6 +41,7 @@ function Conversation({ thread, rows, onOpen, onChange }: {
         <span className="dc-kind" data-kind={thread.state}>{threadStateLabels[thread.state]}</span>
         <strong>{action || thread.title}</strong>
         <span className="dc-meta">{[thread.project, action && thread.title].filter(Boolean).join(" · ")}{thread.project || action ? " · " : ""}<HandoffDate updated={thread.updated} changed={changedSince(thread, rows)} /></span>
+        {active && <span className="dc-meta">In progress · {active.task.title}</span>}
       </summary>
       <div className="dc-ticket-body">
         <HandoffBody thread={thread} />
@@ -116,9 +122,10 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
       {preview.map((row) => <TicketLine filter={status} key={row.project.id + row.task.id} row={row} onOpen={onOpenTicket} />)}
     </section>;
   }
-  return <div className="dc-now">
+  const suggestions = shortlistRows(work.shortlist ?? [], rows);
+  const queues = <>
     <header>
-      <h1>Your move</h1>
+      {suggestions.length ? <h2>Work queues</h2> : <h1>Your move</h1>}
       <p>{work.ticketsIncomplete && "Partial totals · "}
         {[["In progress", active.length, "in_progress"], ["Next", next.length, "next"], ["Inbox", inbox.length, "inbox"]].map(([label, count, status]) =>
           <button key={status} className="dc-count" onClick={() => onFilter(String(status))}>{label} <strong>{count}</strong></button>)}
@@ -132,7 +139,7 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
         <section className="dc-queue">
           <div role="group" aria-label="Your move" className="dc-filters">
             {groups.map((label, index) => <button key={label} aria-pressed={group === label} onClick={() => { setGroup(label); setExpanded(false); }}>
-              {label} <span>{index === 1 && work.threadsUnavailable ? "?" : counts[index]}</span>
+              {label} <span>{(index === 0 || index === 1) && work.threadsUnavailable ? "?" : counts[index]}</span>
             </button>)}
           </div>
           {group === "Blocked" && blocked.some(({ task }) => task.flag) && <div className="dc-overlap">
@@ -146,7 +153,17 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
         {other.length > 0 && <section className="dc-work-section"><h2>Other conversations</h2>{other.map(conversation)}</section>}
         {hidden.length > 0 && <details className="dc-hidden"><summary>Hidden conversations ({hidden.length})</summary>{hidden.map(conversation)}</details>}
       </div>
-      <aside>{section("In progress", "in_progress", active)}{section("Up next", "next", next)}</aside>
+      <aside>{section("In progress", "in_progress", active)}{section("Next tickets", "next", next)}</aside>
     </div>
+  </>;
+
+  return <div className="dc-now">
+    {suggestions.length ? <>
+      <Shortlist suggestions={suggestions} onOpen={onOpenTicket} />
+      <details className="dc-queues" open={!suggestions.some(({ item, row }) => item.link || row)}>
+        <summary>Work queues and conversations</summary>
+        {queues}
+      </details>
+    </> : queues}
   </div>;
 }

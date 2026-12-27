@@ -943,6 +943,68 @@ dialog .sds-dialog__footer { flex-wrap: wrap; }
 .dc-now header { justify-content: space-between; margin-bottom: 24px; }
 .dc-now h1 { margin: 0; font-size: 30px; letter-spacing: -.035em; }
 .dc-now h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+.dc-shortlist, .dc-queues > summary {
+  max-width: 824px;
+  margin-inline: auto;
+}
+.dc-shortlist header {
+  margin-bottom: 16px;
+  align-items: baseline;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.dc-shortlist h1 { color: var(--text-primary); font-size: var(--text-xl); }
+.dc-shortlist ol { list-style: none; margin: 0; padding: 0; }
+.dc-shortlist li {
+  display: grid;
+  grid-template-columns: 1.5ch minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px 16px;
+  border-top: 1px solid var(--border);
+  padding: 18px 0;
+}
+.dc-rank, .dc-estimate { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.dc-rank { font-size: var(--text-md); }
+.dc-estimate { white-space: nowrap; font-size: 13px; }
+.dc-shortlist h2 { line-height: 1.35; font-weight: 600; }
+.dc-shortlist h2 :is(a, button) {
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: none;
+}
+.dc-shortlist li:first-child :is(h2, .dc-rank), .dc-shortlist h2 [aria-hidden] { color: var(--link); }
+.dc-shortlist h2 :is(a, button):hover { text-decoration: underline; text-underline-offset: 3px; }
+.dc-shortlist p, .dc-evidence {
+  grid-column: 2 / -1;
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.dc-shortlist p { max-width: 75ch; font-size: 15px; }
+.dc-evidence { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13px; }
+.dc-evidence strong { color: var(--text-primary); font-weight: 600; }
+.dc-queues > summary {
+  cursor: pointer;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 16px 0;
+  font-weight: 550;
+}
+.dc-queues > summary:hover { color: var(--link); }
+.dc-queues[open] > summary { margin-bottom: 16px; }
+@media (max-width: 640px) {
+  .dc-shortlist li { column-gap: 8px; padding: 14px 0; }
+  .dc-shortlist h2 { font-size: var(--text-md); }
+  .dc-shortlist h1 { font-size: 21px; }
+  .dc-shortlist p { font-size: var(--text-base); }
+  .dc-evidence { display: grid; }
+}
 .dc-count, .dc-heading-link {
   border: 0;
   padding: 0;

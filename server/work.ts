@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
-import type { ThreadCard, ThreadState, WorkProject, WorkResponse } from "../src/types";
+import type { ShortlistItem, ThreadCard, ThreadState, WorkProject, WorkResponse } from "../src/types";
+import { threadUrl } from "../src/lib/work";
 import { readMetadata, readTasks } from "./devcenter";
 import { withFileLock, writeFileAtomic } from "./fileLock";
 
@@ -22,6 +23,45 @@ function textList(value: unknown): string[] {
 
 function threadsPath(home: string): string {
   return path.join(home, "threads.yaml");
+}
+
+// The author supplies both the order and the evidence. Ticket counts tell us
+// nothing about how close a project is to shipping.
+async function readShortlist(home: string, warnings: string[]): Promise<ShortlistItem[]> {
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(await fs.readFile(path.join(home, "shortlist.yaml"), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      warnings.push("Could not read shortlist.yaml. Check the file and its YAML syntax.");
+    }
+    return [];
+  }
+  if (!Array.isArray(parsed)) {
+    warnings.push("Expected a list in shortlist.yaml.");
+    return [];
+  }
+
+  const items: ShortlistItem[] = [];
+  for (const [index, entry] of parsed.entries()) {
+    const project = text(entry?.project);
+    const title = text(entry?.title);
+    const why = text(entry?.why);
+    const minutes = entry?.minutes;
+    const updated = text(entry?.updated);
+    const link = threadUrl(text(entry?.link));
+    const ticket = text(entry?.ticket);
+    const date = new Date(updated);
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(updated) && Number.isFinite(date.getTime())
+      && date.toISOString().slice(0, 10) === updated && date.getTime() <= Date.now() + 86_400_000;
+    const validTarget = link ? !ticket : !entry?.link && /^[^/]+\/[^/]+$/.test(ticket);
+    if (!project || !title || !why || !Number.isInteger(minutes) || minutes < 15 || minutes > 60 || !validDate || !validTarget) {
+      warnings.push(`Skipped shortlist.yaml item ${index + 1}. Check the summary, estimate (15–60 minutes), date and destination.`);
+      continue;
+    }
+    items.push({ project, title, why, minutes, updated, progress: text(entry.progress), link, ticket });
+  }
+  return items;
 }
 
 function normalizeThread(value: unknown): ThreadCard | undefined {
@@ -169,8 +209,10 @@ export async function collectWork(home: string, checkouts: string[]): Promise<Wo
     warnings.push(`threads.yaml could not be read: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
   }
 
+  const shortlist = await readShortlist(home, warnings);
   return {
     generatedAt: new Date().toISOString(),
+    shortlist,
     warnings,
     ticketsIncomplete,
     threadsUnavailable,

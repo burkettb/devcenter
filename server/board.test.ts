@@ -76,3 +76,35 @@ it("uses recorded activity within a priority and flags changes after the handoff
   assert.equal(changedSince(thread, [newer]), true);
   assert.equal(changedSince(thread, [older]), false);
 });
+
+it("prioritizes decisions on urgent active work and explains what is waiting", () => {
+  const urgent = { ...thread, id: "urgent", updated: "2024-01-01", tasks: ["beta/1"], action_items: ["Approve the outline"] };
+  const { all } = attentionQueue(rows, [thread, urgent]);
+  assert.ok("thread" in all[0] && all[0].thread === urgent);
+  assert.ok("thread" in all[1] && all[1].thread === thread);
+  const work = { projects, threads: [urgent], generatedAt: "", warnings: [], threadsUnavailable: false, ticketsIncomplete: false };
+  const html = renderToStaticMarkup(createElement(NowView, { work, onFilter: noop, onOpenTicket: noop, onThreads: noop }));
+  assert.match(html, /In progress · Write the guide/);
+});
+
+it("keeps the suggested order, shows evidence without invented percentages and retains the queues", () => {
+  const item = { project: "Beta", title: "Pick a cover", minutes: 20, why: "The printer needs artwork.", updated: "2020-01-03" };
+  const shortlist = [
+    { ...item, link: thread.link, progress: "Two sketches ready" },
+    { ...item, ticket: "alpha/3", title: "Already finished" },
+    { ...item, ticket: "alpha/2", title: "Book the printer" },
+    { ...item, ticket: "missing/2", title: "Moved away" }
+  ];
+  const work = { projects, threads: [thread], generatedAt: "", warnings: [], threadsUnavailable: false, ticketsIncomplete: false, shortlist };
+  const html = renderToStaticMarkup(createElement(NowView, { work, onFilter: noop, onOpenTicket: noop, onThreads: noop }));
+  const top = html.split('<details class="dc-queues">')[0];
+  assert.match(top, /Up next.*href="t3-thread:\/\/v2\/example\/one".*Pick a cover.*20 min.*printer needs artwork.*Two sketches ready.*May be outdated.*Book the printer/);
+  assert.doesNotMatch(top, /Already finished|%|Choose a date/);
+  assert.match(top, /Moved away.*Ticket unavailable/);
+  assert.match(html, /Work queues and conversations.*Choose a date/);
+  const unavailable = { ...work, shortlist: shortlist.slice(-1) };
+  const fallback = renderToStaticMarkup(createElement(NowView, {
+    work: unavailable, onFilter: noop, onOpenTicket: noop, onThreads: noop
+  }));
+  assert.match(fallback, /Ticket unavailable.*<details class="dc-queues" open="".*Choose a date/);
+});

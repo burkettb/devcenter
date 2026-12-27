@@ -1,4 +1,4 @@
-import type { ProjectTask, ThreadCard, WorkProject } from "../types";
+import type { ProjectTask, ShortlistItem, ThreadCard, WorkProject } from "../types";
 import { formatRelative, priorityRank } from "./format";
 
 export interface TicketRef {
@@ -48,16 +48,35 @@ export function rankTickets(a: Row, b: Row) {
     a.task.title.localeCompare(b.task.title) || a.task.id.localeCompare(b.task.id);
 }
 
+// Keep the file order. Resolve tickets on each render so a status change or
+// Undo takes effect immediately, even before the next poll.
+export function shortlistRows(items: ShortlistItem[], rows: Row[]) {
+  return items.flatMap((item): { item: ShortlistItem; row?: Row }[] => {
+    if (!item.ticket) return [{ item }];
+    const matches = rows.filter(({ project, task }) => item.ticket === `${project.id}/${task.id}`);
+    if (matches.length === 1 && matches[0].task.status === "done") return [];
+    return [{ item, row: matches.length === 1 ? matches[0] : undefined }];
+  });
+}
+
+export function topActiveTicket(tickets: Row[]) {
+  return tickets.filter(({ task }) => task.status === "in_progress").sort(rankTickets)[0];
+}
+
 export function attentionQueue(rows: Row[], threads: ThreadCard[]) {
-  const decisions = threads.filter((thread) => thread.state === "needs_you")
-    .sort((a, b) => b.updated.localeCompare(a.updated));
+  const requests = threads.filter((thread) => thread.state === "needs_you").map((thread) => {
+    const active = topActiveTicket(linkedRows(thread, rows));
+    return { thread, active, rank: priorityRank(active?.task.priority || "medium") };
+  });
+  requests.sort((a, b) => a.rank - b.rank || Number(!a.active) - Number(!b.active) ||
+    b.thread.updated.localeCompare(a.thread.updated));
+  const decisions = requests.map(({ thread }) => thread);
   const blocked = rows.filter(({ task }) => task.status === "blocked").sort(rankTickets);
   const flagged = rows.filter(({ task }) => task.flag && task.status !== "done").sort(rankTickets);
-  // Keep housekeeping in Double-check. A flagged blocker still needs action.
-  const all: ({ thread: ThreadCard } | { row: Row })[] = [];
-  for (let i = 0; i < Math.max(decisions.length, blocked.length); i++) {
-    if (decisions[i]) all.push({ thread: decisions[i] });
-    if (blocked[i]) all.push({ row: blocked[i] });
-  }
+  // Bring explicit urgency and decisions on active work ahead of routine blockers.
+  const all = [
+    ...requests.map(({ thread, rank }) => ({ thread, rank })),
+    ...blocked.map((row) => ({ row, rank: priorityRank(row.task.priority) }))
+  ].sort((a, b) => a.rank - b.rank);
   return { decisions, blocked, flagged, all };
 }

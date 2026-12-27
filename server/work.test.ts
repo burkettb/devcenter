@@ -172,3 +172,42 @@ it("detects an agent edit to an unmodeled field before deletion", async () => {
   await assert.rejects(deleteProjectTask(project, original.id, original), /changed/);
   assert.equal((await rawTasks(project))[0].source, "second");
 });
+
+describe("private shortlist", () => {
+  it("keeps valid suggestions in file order and reports invalid targets, estimates and dates", async () => {
+    const home = await makeHome({ demo: [] });
+    const item = { project: "Demo", title: "Choose the layout", why: "Set the printing order.", minutes: 20, updated: "2026-01-20" };
+    const link = "t3-thread://v2/demo/one";
+    await fs.writeFile(path.join(home, "shortlist.yaml"), YAML.stringify([
+      { ...item, link, progress: "Two layouts" },
+      { ...item, link: "javascript:alert(1)" },
+      { ...item, link, ticket: "demo/A-1" },
+      { ...item, link, minutes: -30 },
+      { ...item, link, minutes: 5 },
+      { ...item, link, minutes: 480 },
+      { ...item, link, updated: "2999-01-01" },
+      { ...item, link, updated: "2026-02-30" },
+      { ...item, ticket: "A-1" },
+      { ...item, ticket: "demo/A-1", title: "Approve the guide" }
+    ]));
+    const work = await collectWork(home, []);
+    assert.deepEqual(work.shortlist?.map(row => row.title), ["Choose the layout", "Approve the guide"]);
+    assert.equal(work.shortlist?.[0].progress, "Two layouts");
+    assert.equal(work.shortlist?.[1].ticket, "demo/A-1");
+    assert.equal(work.warnings.length, 8);
+    assert.ok(work.warnings.every(warning => warning.includes("shortlist.yaml")));
+  });
+
+  it("never loses the rest of the board to a missing or unreadable shortlist", async () => {
+    const home = await makeHome({ demo: [{ id: "A-1", title: "One" }] });
+    assert.deepEqual((await collectWork(home, [])).warnings, []);
+    for (const yaml of ["- [bad", "plan: bad"]) {
+      await fs.writeFile(path.join(home, "shortlist.yaml"), yaml);
+      const work = await collectWork(home, []);
+      assert.equal(work.warnings.length, 1);
+      assert.equal(work.ticketsIncomplete, false);
+      assert.equal(work.projects[0].tasks[0].id, "A-1");
+      assert.deepEqual(work.shortlist, []);
+    }
+  });
+});
