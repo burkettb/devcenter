@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import YAML from "yaml";
-import { answerBriefing, answerQuestion, applyAnswers, applyInstructions, questionFile, readQuestions } from "./questions";
+import { addQuestion, answerBriefing, answerQuestion, applyAnswers, applyInstructions, questionFile, readQuestions, removeQuestion } from "./questions";
 
 const homes: string[] = [];
 
@@ -46,6 +46,32 @@ describe("questions", () => {
     assert.equal((await answerQuestion(home, "rain"))[0].answer, undefined);
   });
 
+  it("adds, updates and removes questions, but never touches an answered one", async () => {
+    const home = await makeHome([]);
+    const ask = { id: "rain", project: "garden", question: "How much rain?", because: "It is built.", options: ["2 mm | Waters more", "5 mm"], pick: "5 mm" };
+    await addQuestion(home, ask);
+    let [saved] = await readQuestions(home);
+    assert.deepEqual(saved.options.map(({ label, detail }) => [label, detail]), [["2 mm", "Waters more"], ["5 mm", ""]]);
+    assert.match(saved.checked ?? "", /^Checked \d{4}-\d\d-\d\d$/);
+    await addQuestion(home, { id: "rain", because: "Now tested." });
+    [saved] = await readQuestions(home);
+    assert.deepEqual([saved.because, saved.question, saved.options.length], ["Now tested.", "How much rain?", 2]);
+
+    for (const bad of [{ options: ["Only"] }, { options: ["a", "b", "c", "d", "e"] }, { pick: "9 mm" }, { because: "" }]) {
+      await assert.rejects(addQuestion(home, { ...ask, id: "bad", ...bad }), /A question needs/);
+    }
+    await assert.rejects(addQuestion(home, { ...ask, project: "gone" }), /No project folder/);
+    await assert.rejects(addQuestion(home, { ...ask, link: "https://example.com" }), /T3 conversation/);
+    assert.equal((await readQuestions(home)).length, 1);
+
+    await answerQuestion(home, "rain", { choice: "5 mm" });
+    await assert.rejects(addQuestion(home, ask), /already answered/);
+    await assert.rejects(removeQuestion(home, "rain"), /already answered/);
+    await answerQuestion(home, "rain");
+    await removeQuestion(home, "rain");
+    assert.deepEqual(await readQuestions(home), []);
+  });
+
   it("notes every answer, clears only answered questions, and hands picks to their conversation once", async () => {
     const link = "t3-thread://v2/env/one";
     const home = await makeHome([
@@ -82,7 +108,7 @@ describe("questions", () => {
     await fs.writeFile(path.join(home, "questions.yaml"), before);
     await applyAnswers(home);
     assert.equal(await fs.readFile(decisions("garden"), "utf8"), garden);
-    assert.deepEqual(applyInstructions(await applyAnswers(home)), ["No answers are waiting."]);
+    assert.match(applyInstructions(await applyAnswers(home)).join(), /^No answers are waiting here\./);
   });
 
   it("skips malformed questions with a warning and handles a missing file", async () => {

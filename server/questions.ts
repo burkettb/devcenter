@@ -6,7 +6,7 @@ import { noneOfThese } from "../src/types";
 import { threadUrl } from "../src/lib/work";
 import { withFileLock, writeFileAtomic } from "./fileLock";
 
-// Agents write questions.yaml in the home repo. The board records an answer
+// Agents add questions to questions.yaml in the home repo. The board records an answer
 // beside each question, and `devcenter ensure` hands it to the next session.
 
 function text(value: unknown): string {
@@ -97,6 +97,58 @@ export async function readQuestions(home: string, warnings: string[] = []): Prom
     else warnings.push(`Skipped questions.yaml item ${index + 1}. It needs an id, project, question, two or more options, and a pick from those options.`);
   }
   return questions;
+}
+
+export interface QuestionInput {
+  id: string;
+  project?: string;
+  question?: string;
+  because?: string;
+  /** "Label" or "Label | short detail". */
+  options?: string[];
+  pick?: string;
+  then?: string;
+  link?: string;
+}
+
+/** Add a question, or change an unanswered one. Fields left out keep their value. */
+export async function addQuestion(home: string, { id, options, ...fields }: QuestionInput): Promise<void> {
+  if (!id.trim()) throw new Error("A question id is required.");
+  if (fields.link && !threadUrl(fields.link)) throw new Error("--link must be a T3 conversation URL.");
+  await withFileLock(questionsPath(home), async () => {
+    const raw = await readRaw(home);
+    const index = raw.findIndex((item) => text(item?.id) === id);
+    if (index !== -1 && raw[index].answer) throw new Error(`Question "${id}" is already answered. Run devcenter question apply first.`);
+    const entry: Record<string, unknown> = { ...raw[index], id };
+    for (const [key, value] of Object.entries(fields)) if (value !== undefined) entry[key] = value.trim();
+    if (options) {
+      entry.options = options.map((option) => {
+        const [label, ...detail] = option.split("|");
+        return { label: label.trim(), ...(detail.length ? { detail: detail.join("|").trim() } : {}) };
+      });
+    }
+    entry.checked = `Checked ${new Date().toLocaleDateString("en-CA")}`;
+    const question = await normalize(home, entry);
+    if (!question || question.options.length > 4 || !question.because) {
+      throw new Error("A question needs --project, --question, --because and 2 to 4 different --option values. --pick must match one of them.");
+    }
+    if (!(await isProject(home, question.project))) throw new Error(`No project folder named "${question.project}".`);
+    if (index === -1) raw.push(entry);
+    else raw[index] = entry;
+    await writeFileAtomic(questionsPath(home), YAML.stringify(raw, { lineWidth: 100 }));
+  });
+}
+
+/** Drop a question that no longer needs an answer. Answered ones go through applyAnswers. */
+export async function removeQuestion(home: string, id: string): Promise<void> {
+  await withFileLock(questionsPath(home), async () => {
+    const raw = await readRaw(home);
+    const index = raw.findIndex((item) => text(item?.id) === id);
+    if (index === -1) throw new Error(`No question with id "${id}".`);
+    if (raw[index].answer) throw new Error(`Question "${id}" is already answered. Run devcenter question apply instead.`);
+    raw.splice(index, 1);
+    await writeFileAtomic(questionsPath(home), YAML.stringify(raw, { lineWidth: 100 }));
+  });
 }
 
 /** Save an answer, or clear it when no choice is given. */
@@ -204,18 +256,29 @@ export async function applyAnswers(home: string): Promise<AppliedAnswers> {
 
 /** What the calling agent does with the result. */
 export function applyInstructions({ noted, handoffs }: AppliedAnswers): string[] {
-  if (!noted.length) return ["No answers are waiting."];
+  if (!noted.length) return ["No answers are waiting here. If they were given on another machine, run devcenter sync there, then here."];
   const lines = [`Noted in each project's decisions.md:`, ...noted.map((line) => `- ${line}`)];
-  if (!handoffs.length) return [...lines, "", "Nothing to send. Don't start work, file tickets or open conversations for these."];
+  if (!handoffs.length) return [...lines, "", "Nothing to send. Don't start work, file tickets or open conversations for these. Run devcenter sync."];
   return [
     ...lines, "",
     "Look up each conversation below in T3 before sending anything.",
     "- Send the message only if the conversation is still open: not settled, archived, snoozed or read-only. Queue it if the conversation is busy. If it moved to another machine, use the copy there.",
     "- Otherwise, or if you can't check, stop. The note is enough.",
     "- Don't start work here, file tickets or open new conversations for any answer.",
-    "- Report which answers were sent and which were only noted.",
+    "- Report which answers were sent and which were only noted, then run devcenter sync.",
     ...handoffs.flatMap(({ link, message }) => ["", `Conversation: ${link}`, "<message>", message, "</message>"])
   ];
+}
+
+/** How an agent asks on the board. Printed when a session starts. */
+export function questionInstructions(project: string): string {
+  return "Questions: Before you stop on a decision only the user can make, put it on the board if it has 2 to 4 clear answers " +
+    "and they could choose now without opening this conversation. Run devcenter question list first, then " +
+    `devcenter question add <id> --project ${JSON.stringify(project)} --question "<one plain question>" ` +
+    "--because \"<where things stand, then why you suggest that answer>\" --option \"<answer> | <short detail>\" (repeat) " +
+    "--pick \"<suggested answer>\" --then \"<next step>\" --link <this conversation's T3 URL>. " +
+    "Don't ask about work they haven't committed to. Adding the same id again updates it. " +
+    "Run devcenter question remove <id> once it no longer needs an answer. Omit sensitive details.";
 }
 
 /** Answers nobody has applied yet, for a session that starts in one of the projects. */

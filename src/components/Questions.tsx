@@ -126,7 +126,8 @@ export function Questions({ questions, onChange }: {
       </ol>
       {left < questions.length && <p className="dc-meta dc-questions-apply">
         To use your answers, tell any agent to run <code>devcenter question apply</code>. It notes them all and
-        sends your picks to conversations that are still open.
+        sends your picks to conversations that are still open. If the agent runs on another machine, run{" "}
+        <code>devcenter sync</code> here first.
       </p>}
     </section>
   );

@@ -25,7 +25,7 @@ import {
   syncMemory,
   taskStatuses
 } from "./memory";
-import { applyAnswers, applyInstructions } from "./questions";
+import { addQuestion, applyAnswers, applyInstructions, readQuestions, removeQuestion } from "./questions";
 import {
   boardStatusLine,
   installService,
@@ -66,6 +66,10 @@ Communication:
   thread save <id> [options]      Record where a thread stands (--title, --project, --kind, --state,
                                   --summary, --left-off, --link; repeat --action, --loose-end, --task).
   thread settle <id>              Take a thread off the board.
+  question list                   Show questions on the board, across projects.
+  question add <id> [options]     Ask the user something on the board, or update it (--project, --question,
+                                  --because, --pick, --then, --link; repeat --option "answer | detail").
+  question remove <id>            Drop a question that no longer needs an answer.
   question apply                  Note every board answer in its project's decisions.md, clear those
                                   questions, and print messages for conversations that may be open.
   log <message>                   Append a dated note to this project's agent log.
@@ -182,6 +186,50 @@ async function runThreadCommand(args: string[]): Promise<{ messages: string[]; w
     }
     default:
       throw new Error(`Unknown thread subcommand: ${subcommand}`);
+  }
+}
+
+async function runQuestionCommand(args: string[]): Promise<{ messages: string[]; warnings: string[] }> {
+  const [subcommand, ...rest] = args;
+  const { home } = await resolveDevCenterHome();
+  switch (subcommand) {
+    case "list":
+    case undefined: {
+      const warnings: string[] = [];
+      const questions = await readQuestions(home, warnings);
+      return {
+        messages: questions.length
+          ? questions.map(({ id, project, question, answer }) => `[${answer ? "answered" : "open"}] ${id} ${question} (${project})`)
+          : ["No questions on the board."],
+        warnings
+      };
+    }
+    case "add": {
+      const fields = {
+        project: takeOption(rest, ["--project"]),
+        question: takeOption(rest, ["--question"]),
+        because: takeOption(rest, ["--because"]),
+        options: takeOptions(rest, ["--option"]),
+        pick: takeOption(rest, ["--pick"]),
+        then: takeOption(rest, ["--then"]),
+        link: takeOption(rest, ["--link"])
+      };
+      const [id = "", ...extra] = rest;
+      if (id.startsWith("-") || extra.length) throw new Error(`Unexpected argument: ${id.startsWith("-") ? id : extra[0]}`);
+      await addQuestion(home, { id, ...fields });
+      return { messages: [`saved question ${id}`], warnings: [] };
+    }
+    case "remove": {
+      const [id = ""] = rest;
+      await removeQuestion(home, id);
+      return { messages: [`removed question ${id}`], warnings: [] };
+    }
+    case "apply": {
+      const applied = await applyAnswers(home);
+      return { messages: [applyInstructions(applied).join("\n")], warnings: applied.warnings };
+    }
+    default:
+      throw new Error(`Unknown question subcommand: ${subcommand}`);
   }
 }
 
@@ -318,9 +366,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "question": {
-      if (args.length !== 1 || args[0] !== "apply") throw new Error("Usage: devcenter question apply");
-      const applied = await applyAnswers((await resolveDevCenterHome()).home);
-      printResult({ messages: [applyInstructions(applied).join("\n")], warnings: applied.warnings });
+      printResult(await runQuestionCommand(args));
       return 0;
     }
     case "log": {

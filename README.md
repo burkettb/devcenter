@@ -17,6 +17,7 @@ devcenter (this repo — the app)
 
 your DevCenter home (private repo, e.g. devcenter-personal)
 ├── shortlist.yaml                   ← suggested next actions, in order (optional)
+├── questions.yaml                   ← questions waiting on the board (optional)
 ├── threads.yaml                     ← saved conversation handoffs (optional)
 ├── standards/global.yaml            ← environment overlay (what this environment does differently)
 └── projects/<name>/
@@ -114,6 +115,25 @@ The board, CLI and API accept a title alone as an inbox draft. Add What, Why and
 
 `threads.yaml` in the home repo records where each agent conversation stands, so it can be closed without losing anything. `devcenter thread save <id>` writes a card (state is `needs_you`, `unfinished`, `settle` or `settled`), `thread list` shows the open ones, and `thread settle <id>` hides a card. Hiding a card leaves the conversation open in T3. Restore it from Hidden conversations. The date is the last saved handoff. After seven days the board flags it as potentially outdated. Use `--link` for a T3 link and `--task project/id` to disambiguate ticket IDs.
 
+### Questions
+
+An agent can ask on the board instead of waiting in a conversation. Now shows each question with its answers, a suggestion and space for a note.
+
+```bash
+devcenter question add watering-skip --project garden \
+  --question "How much rain should skip a watering?" \
+  --because "The schedule works. I'd use 5 mm because lighter rain didn't reach the roots." \
+  --option "2 mm | Skips more often" --option "5 mm" --pick "5 mm" \
+  --then "Set the threshold" --link "t3-thread://v2/example/one"
+devcenter question list
+devcenter question remove watering-skip
+devcenter question apply
+```
+
+`question apply` notes every answer in its project's `decisions.md` and takes those questions off the board. It prints a message for each linked conversation, and the agent running it sends that message only if the conversation is still open. "None of these" is only noted. Nothing else starts. If you answered on another machine, run `devcenter sync` there first.
+
+Questions are kept in `questions.yaml`. For pictures or a draft, put the files in `questions/` in the home repo and add `media` (a list of `file` and `caption`) or `draft` (a file name) to the question.
+
 ## Standards
 
 Standards layer in three levels, each deep-merging over the previous (arrays and scalars replace):
@@ -154,7 +174,7 @@ Set `ticket` (project folder and ticket ID), `link` (a T3 conversation URL), or 
 
 Now recalculates up to four actions after edits, on return to the tab and every 20 seconds while visible. For conversation-only entries, a newer handoff replaces the ask or retires it if there's no longer a decision. Use a UTC timestamp like `2026-01-20T12:34:56Z` in `updated` to distinguish changes on the same day. Empty slots go to recent requests for a decision, then to clearly described tickets starting with Choose, Decide, Pick or Approve. These get a 15-minute review window. That's time to review the choice, not a prediction of how long the whole ticket will take.
 
-With `shortlist.yaml` present, `devcenter ensure` asks agents to save outstanding decisions when handing off changes and update the same conversation when resolved. An empty list (`[]`) enables this reminder without pinning any actions.
+With `shortlist.yaml` present, `devcenter ensure` asks agents to put quick choices on the board as questions, save other outstanding decisions when handing off changes, and update the same conversation when resolved. An empty list (`[]`) enables this reminder without pinning any actions.
 
 Keep `progress` factual or omit it. Use a percentage only for a known total. Refresh `updated` when you verify the recommendation. After seven days saved actions move behind fresh ones and show their date. Automatic suggestions use local tickets and saved handoffs from the last week. They work without a shortlist file and never rewrite it or read live conversation history. Run `devcenter sync` to share saved changes across machines.
 
