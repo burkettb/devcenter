@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { setThreadState } from "../lib/api";
 import { shortlistRows } from "../lib/shortlist";
+import { Questions } from "../components/Questions";
 import { Shortlist } from "../components/Shortlist";
 import { HandoffBody, HandoffDate, threadStateLabels } from "../components/Handoff";
 import { priorityRank, taskStatusLabels } from "../lib/format";
@@ -10,7 +11,7 @@ import {
 } from "../lib/work";
 import { Button } from "../slate/core/Button";
 import { Alert } from "../slate/feedback/Alert";
-import type { ThreadCard, ThreadState, WorkResponse } from "../types";
+import type { Question, ThreadCard, ThreadState, WorkResponse } from "../types";
 
 type OpenTicket = (ref: TicketRef, filter?: string) => void;
 
@@ -79,11 +80,12 @@ function TicketLine({ row: { project, task }, attention, filter, onOpen }: { fil
 
 const groups = ["Focus", "Decisions", "Blocked", "Double-check"] as const;
 
-export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
+export function NowView({ work, onOpenTicket, onFilter, onThreads, onQuestions }: {
   work: WorkResponse;
   onOpenTicket: OpenTicket;
   onFilter: (filter: string) => void;
   onThreads: (threads: ThreadCard[]) => void;
+  onQuestions?: (questions: Question[]) => void;
 }) {
   const [group, setGroup] = useState<typeof groups[number]>("Focus");
   const [expanded, setExpanded] = useState(false);
@@ -126,7 +128,7 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
   const suggestions = shortlistRows(work.shortlist ?? [], rows, work.threads);
   const queues = <>
     <header>
-      {suggestions.length ? <h2>Work queues</h2> : <h1>Your move</h1>}
+      {suggestions.length || work.questions?.length ? <h2>Work queues</h2> : <h1>Your move</h1>}
       <p>{work.ticketsIncomplete && "Partial totals · "}
         {[["In progress", active.length, "in_progress"], ["Next", next.length, "next"], ["Inbox", inbox.length, "inbox"]].map(([label, count, status]) =>
           <button key={status} className="dc-count" onClick={() => onFilter(String(status))}>{label} <strong>{count}</strong></button>)}
@@ -157,6 +159,17 @@ export function NowView({ work, onOpenTicket, onFilter, onThreads }: {
       <aside>{section("In progress", "in_progress", active)}{section("Next tickets", "next", next)}</aside>
     </div>
   </>;
+
+  // Questions replace the shortlist: both name the next decision, and only one can take the answer.
+  if (work.questions?.length) {
+    return <div className="dc-now">
+      <Questions questions={work.questions} onChange={(questions) => onQuestions?.(questions)} />
+      <details className="dc-queues">
+        <summary>Work queues and conversations</summary>
+        {queues}
+      </details>
+    </div>;
+  }
 
   return <div className="dc-now">
     {suggestions.length ? <>

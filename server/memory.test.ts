@@ -176,6 +176,20 @@ test("agents can capture an incomplete ticket but cannot schedule it until descr
   assert.match((await listTasks(project, devcenter)).messages[0], /inbox/);
 });
 
+test("sync includes board questions and their pictures", async () => {
+  const { devcenter } = await makeWorkspace();
+  await fs.writeFile(path.join(devcenter, "questions.yaml"), "[]\n");
+  await fs.mkdir(path.join(devcenter, "questions"));
+  for (const name of ["a.png", "b.png"]) await fs.writeFile(path.join(devcenter, "questions", name), name);
+  await syncMemory(devcenter);
+  assert.equal(await git(devcenter, ["ls-files", "questions", "questions.yaml"]), "questions.yaml\nquestions/a.png\nquestions/b.png");
+  await git(devcenter, ["rm", "questions/a.png"]);
+  await fs.unlink(path.join(devcenter, "questions", "b.png"));
+  await syncMemory(devcenter);
+  assert.equal(await git(devcenter, ["ls-files", "questions"]), "");
+  assert.equal(await git(devcenter, ["status", "--short"]), "");
+});
+
 test("sync includes the shortlist and its removal without staging unrelated files", async () => {
   const { devcenter } = await makeWorkspace();
   const file = path.join(devcenter, "shortlist.yaml");

@@ -432,11 +432,13 @@ export async function syncMemory(devcenterRootInput?: string, message?: string):
     memoryPaths.push("threads.yaml");
   }
   // A staged deletion still needs committing, but git add rejects its path.
-  const shortlist = await runGit(devcenterRoot, ["status", "--porcelain", "--", "shortlist.yaml"]);
   const addPaths = [...memoryPaths];
-  if (shortlist.stdout.trim()) {
-    memoryPaths.push("shortlist.yaml");
-    if (!shortlist.stdout.startsWith("D ")) addPaths.push("shortlist.yaml");
+  for (const optional of ["shortlist.yaml", "questions.yaml", "questions"]) {
+    const { stdout } = await runGit(devcenterRoot, ["status", "--porcelain", "--", optional]);
+    const changes = stdout.split("\n").filter((line) => line.trim());
+    if (!changes.length) continue;
+    memoryPaths.push(optional);
+    if (changes.some((line) => !line.startsWith("D "))) addPaths.push(optional);
   }
 
   // Re-materialize before committing so defaults/overlay edits reach every

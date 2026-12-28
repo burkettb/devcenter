@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { resolveDevCenterHome } from "./home";
+import { answerBriefing, questionInstructions } from "./questions";
 import { materializeGlobalStandards } from "./standards";
 
 const execFileAsync = promisify(execFile);
@@ -1175,9 +1176,11 @@ export async function ensureSidecar(projectPathInput = ".", devcenterRootInput?:
       ...(await sessionBriefing(context.devcenterTarget))
     ];
 
+    messages.push(...(await answerBriefing(context.devcenterRoot, path.basename(context.storagePath))));
     if (await pathExists(path.join(context.devcenterRoot, "shortlist.yaml"))) {
       messages.push(
-        "Up next: When handing off changes in T3, save a pending product decision with the real thread ID and link. " +
+        questionInstructions(path.basename(context.storagePath)),
+        "Up next: When handing off changes in T3, save any other pending decision with the real thread ID and link. " +
         "Use devcenter thread save <id> --project <project> --title <title> --link <url> --state needs_you " +
         "--action \"<one 15–60 minute step>\" --left-off \"<why it matters now>\" [--task <project/id>]. " +
         "Update the same card when the ask changes. When resolved, use --state settle. Skip read-only sessions and omit sensitive details."
