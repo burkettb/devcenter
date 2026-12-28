@@ -14,12 +14,13 @@ function Media({ file, caption }: { file: string; caption?: string }) {
   return <img src={fileUrl(file)} alt={caption ?? ""} />;
 }
 
-function Card({ item, busy, onAnswer }: {
+function Card({ item, note, busy, onNote, onAnswer }: {
   item: Question;
+  note: string;
   busy: boolean;
+  onNote: (note: string) => void;
   onAnswer: (choice: string, note: string) => void;
 }) {
-  const [note, setNote] = useState(item.answer?.note ?? "");
   const pictures = item.options.some((option) => option.media);
   return (
     <div className="dc-question-body">
@@ -34,7 +35,7 @@ function Card({ item, busy, onAnswer }: {
       {item.draft && <div className="dc-question-draft" tabIndex={0} role="region" aria-label="Draft">{item.draft}</div>}
       <label className="dc-question-note">
         <span>Note for the agent, optional</span>
-        <textarea rows={item.draft ? 3 : 1} value={note} onChange={(event) => setNote(event.target.value)} />
+        <textarea rows={item.draft ? 3 : 1} value={note} onChange={(event) => onNote(event.target.value)} />
       </label>
       <div className="dc-question-options" data-pictures={pictures || undefined} role="group" aria-label="Answers">
         {item.options.map(({ label, detail, media }) => <div key={label} className="dc-question-option">
@@ -65,6 +66,8 @@ export function Questions({ questions, onChange }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  // Unsaved notes live here because a closed question's card unmounts.
+  const [notes, setNotes] = useState<Record<string, string | undefined>>({});
   const heading = useRef<HTMLButtonElement>(null);
   const moved = useRef(false);
   const left = questions.filter((item) => !item.answer).length;
@@ -83,6 +86,8 @@ export function Questions({ questions, onChange }: {
       const next = await answerQuestion(item.id, choice, note);
       onChange(next);
       moved.current = true;
+      // A saved note now comes from the answer. Undo hands it back as unsaved text.
+      setNotes((current) => ({ ...current, [item.id]: choice ? undefined : item.answer?.note }));
       if (choice) {
         const index = next.findIndex(({ id }) => id === item.id);
         const following = [...next.slice(index + 1), ...next.slice(0, index)].find(({ answer }) => !answer);
@@ -120,7 +125,9 @@ export function Questions({ questions, onChange }: {
                 <button type="button" className="dc-link" disabled={busy} onClick={() => void save(item)}>Undo</button>
               </p>}
             </div>
-            {expanded && <Card item={item} busy={busy} onAnswer={(choice, note) => void save(item, choice, note)} />}
+            {expanded && <Card item={item} note={notes[item.id] ?? item.answer?.note ?? ""} busy={busy}
+              onNote={(note) => setNotes((current) => ({ ...current, [item.id]: note }))}
+              onAnswer={(choice, note) => void save(item, choice, note)} />}
           </li>;
         })}
       </ol>
