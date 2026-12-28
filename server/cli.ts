@@ -25,7 +25,7 @@ import {
   syncMemory,
   taskStatuses
 } from "./memory";
-import { closeQuestion } from "./questions";
+import { applyAnswers, applyInstructions } from "./questions";
 import {
   boardStatusLine,
   installService,
@@ -66,7 +66,8 @@ Communication:
   thread save <id> [options]      Record where a thread stands (--title, --project, --kind, --state,
                                   --summary, --left-off, --link; repeat --action, --loose-end, --task).
   thread settle <id>              Take a thread off the board.
-  question close <id>             Remove an answered question once you have acted on it.
+  question apply                  Note every board answer in its project's decisions.md, clear those
+                                  questions, and print messages for conversations that may be open.
   log <message>                   Append a dated note to this project's agent log.
 
 Board:
@@ -317,10 +318,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "question": {
-      const [verb, id] = args;
-      if (verb !== "close" || !id) throw new Error("Usage: devcenter question close <id>");
-      await closeQuestion((await resolveDevCenterHome()).home, id);
-      console.log(`Closed question ${id}.`);
+      if (args.length !== 1 || args[0] !== "apply") throw new Error("Usage: devcenter question apply");
+      const applied = await applyAnswers((await resolveDevCenterHome()).home);
+      printResult({ messages: [applyInstructions(applied).join("\n")], warnings: applied.warnings });
       return 0;
     }
     case "log": {

@@ -1435,6 +1435,7 @@ dialog .sds-dialog__footer { flex-wrap: wrap; }
 .dc-question-pick { font-size: 13px; color: var(--link); }
 .dc-question-note { display: grid; gap: 4px; font-size: 13px; color: var(--text-secondary); }
 .dc-question-note textarea { font: inherit; font-size: var(--text-base); color: var(--text-primary); padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-card); resize: vertical; field-sizing: content; }
+.dc-questions-apply { border-top: 1px solid var(--border); margin: 0; padding-top: 14px; }
 .dc-question-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; }
 @media (max-width: 640px) {
   .dc-question-options, .dc-question-options[data-pictures] { grid-template-columns: 1fr; }

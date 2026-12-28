@@ -122,25 +122,109 @@ export async function answerQuestion(
   });
 }
 
-/** An agent removes a question once its answer is recorded where the project keeps decisions. */
-export async function closeQuestion(home: string, id: string): Promise<void> {
-  await withFileLock(questionsPath(home), async () => {
-    const raw = await readRaw(home);
-    const index = raw.findIndex((item) => text(item?.id) === id);
-    if (index === -1) throw new Error(`No question with id "${id}".`);
-    if (!raw[index].answer) throw new Error(`Question "${id}" has no answer yet.`);
-    raw.splice(index, 1);
-    await writeFileAtomic(questionsPath(home), YAML.stringify(raw, { lineWidth: 100 }));
+interface Handoff {
+  link: string;
+  message: string;
+}
+
+export interface AppliedAnswers {
+  /** Project and question, one line each. */
+  noted: string[];
+  /** Picks for conversations that might still be open, one message per conversation. */
+  handoffs: Handoff[];
+  warnings: string[];
+}
+
+type Answered = Question & { answer: QuestionAnswer };
+
+const isAnswered = (question: Question): question is Answered => Boolean(question.answer);
+
+/** Keep a multi-line note in one block, so it can't add headings to decisions.md. */
+const quote = (note: string) => note.split(/\r?\n/).map((line) => `> ${line}`.trimEnd()).join("\n");
+
+async function noteDecision(home: string, { project, question, answer }: Answered): Promise<void> {
+  const file = path.join(home, "projects", project, ".devcenter", "decisions.md");
+  const existing = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "# Decisions\n";
+    throw error;
+  });
+  // Local date, because an evening answer is already tomorrow in UTC.
+  const day = new Date(answer.at || Date.now()).toLocaleDateString("en-CA");
+  const entry = [
+    `## ${day} ${question.replace(/\s+/g, " ")}`,
+    answer.choice === noneOfThese ? "Not decided. None of the offered answers fit." : `Answer: ${answer.choice}`,
+    answer.note ? quote(answer.note) : ""
+  ].filter(Boolean).join("\n\n");
+  // A rerun after a failed save must not note the same answer twice.
+  if (existing.includes(`${entry}\n`)) return;
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await writeFileAtomic(file, `${existing.trimEnd()}\n\n${entry}\n`);
+}
+
+function handoffMessage(answers: Answered[]): string {
+  return [
+    "Answered on the DevCenter board:",
+    ...answers.map(({ question, answer, then }) => [
+      `Question: ${question}`,
+      `Answer: ${answer.choice}`,
+      answer.note ? `Note:\n${quote(answer.note)}` : "",
+      then ? `Next step suggested when the question was written: ${then}` : ""
+    ].filter(Boolean).join("\n")),
+    "These are already in decisions.md. Check that they still fit the current state, then carry on with the work they settle. They don't approve a push, merge, deployment, purchase or deletion."
+  ].join("\n\n");
+}
+
+/**
+ * Note every answer in its project's decisions.md and take the question off the
+ * board. Nothing else starts here. DevCenter can't see whether a conversation is
+ * open, so picks come back as messages for the calling agent to check and send.
+ */
+export async function applyAnswers(home: string): Promise<AppliedAnswers> {
+  return withFileLock(questionsPath(home), async () => {
+    const warnings: string[] = [];
+    const answered = (await readQuestions(home, warnings)).filter(isAnswered);
+    for (const question of answered) await noteDecision(home, question);
+    if (answered.length) {
+      const done = new Set(answered.map(({ id }) => id));
+      const left = (await readRaw(home)).filter((item) => !done.has(text(item?.id)));
+      await writeFileAtomic(questionsPath(home), YAML.stringify(left, { lineWidth: 100 }));
+    }
+    const byLink = new Map<string, Answered[]>();
+    for (const question of answered) {
+      if (!question.link || question.answer.choice === noneOfThese) continue;
+      byLink.set(question.link, [...(byLink.get(question.link) ?? []), question]);
+    }
+    return {
+      noted: answered.map(({ project, question, answer }) => `${project}: ${question} → ${answer.choice}`),
+      handoffs: [...byLink].map(([link, answers]) => ({ link, message: handoffMessage(answers) })),
+      warnings
+    };
   });
 }
 
-/** What the next agent in this project hears when its session starts. */
+/** What the calling agent does with the result. */
+export function applyInstructions({ noted, handoffs }: AppliedAnswers): string[] {
+  if (!noted.length) return ["No answers are waiting."];
+  const lines = [`Noted in each project's decisions.md:`, ...noted.map((line) => `- ${line}`)];
+  if (!handoffs.length) return [...lines, "", "Nothing to send. Don't start work, file tickets or open conversations for these."];
+  return [
+    ...lines, "",
+    "Look up each conversation below in T3 before sending anything.",
+    "- Send the message only if the conversation is still open: not settled, archived, snoozed or read-only. Queue it if the conversation is busy. If it moved to another machine, use the copy there.",
+    "- Otherwise, or if you can't check, stop. The note is enough.",
+    "- Don't start work here, file tickets or open new conversations for any answer.",
+    "- Report which answers were sent and which were only noted.",
+    ...handoffs.flatMap(({ link, message }) => ["", `Conversation: ${link}`, "<message>", message, "</message>"])
+  ];
+}
+
+/** Answers nobody has applied yet, for a session that starts in one of the projects. */
 export async function answerBriefing(home: string, project: string): Promise<string[]> {
-  const answered = (await readQuestions(home)).filter((item) => item.answer && item.project === project);
-  return answered.map(({ id, question, answer, then }) => [
-    `Answered on the board: ${question} → ${answer!.choice}.`,
-    answer!.note ? `Note: ${answer!.note}` : "",
-    then ? `Next: ${then}` : "",
-    `Record it in .devcenter/decisions.md, then run devcenter question close ${id}.`
-  ].filter(Boolean).join(" "));
+  const answered = (await readQuestions(home)).filter(isAnswered);
+  if (!answered.length) return [];
+  return [
+    ...answered.filter((item) => item.project === project).map(({ question, answer }) =>
+      `Answered on the board: ${question} → ${answer.choice}.${answer.note ? ` Note: ${answer.note}` : ""} Use this if it affects your task, but don't start work because of it.`),
+    `${answered.length} board answer${answered.length === 1 ? " is" : "s are"} waiting. If asked to apply answers, run devcenter question apply and follow what it prints.`
+  ];
 }

@@ -103,7 +103,7 @@ export function Questions({ questions, onChange }: {
     <section className="dc-questions" aria-labelledby="questions-title">
       <header>
         <h1 id="questions-title">{left ? "Your call" : "All answered"}</h1>
-        <span>{left ? `${left} of ${questions.length} left` : "The next agent in each project gets your answer."}</span>
+        {left > 0 && <span>{left} of {questions.length} left</span>}
       </header>
       <p className="dc-sr" role="status">{status}</p>
       {error && <Alert tone="danger">{error}</Alert>}
@@ -124,6 +124,10 @@ export function Questions({ questions, onChange }: {
           </li>;
         })}
       </ol>
+      {left < questions.length && <p className="dc-meta dc-questions-apply">
+        To use your answers, tell any agent to run <code>devcenter question apply</code>. It notes them all and
+        sends your picks to conversations that are still open.
+      </p>}
     </section>
   );
 }
