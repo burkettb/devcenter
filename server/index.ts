@@ -9,6 +9,7 @@ import { DeleteConflict, TaskConflict, collectProject, createProjectTask, remove
 import { collectBranchCommits } from "./git";
 import { resolveDevCenterHome } from "./home";
 import { isAllowedHost, listenHost, viteAllowedHosts } from "./network";
+import { answerQuestion, questionFile } from "./questions";
 import { collectWork, saveThread } from "./work";
 import type { ProjectTask, BranchCommitsResponse, DocumentResponse, ProjectsResponse, TaskCreateResponse, TaskUpdateResponse, ThreadState } from "../src/types";
 
@@ -113,6 +114,31 @@ async function createApp() {
     } catch (error) {
       response.status(400).json({ error: error instanceof Error ? error.message : "Thread could not be updated." });
     }
+  });
+
+  app.post("/api/question", async (request, response) => {
+    const body = (request.body ?? {}) as { id?: unknown; choice?: unknown; note?: unknown };
+    if (typeof body.id !== "string") {
+      response.status(400).json({ error: "id is required." });
+      return;
+    }
+    try {
+      const answer = typeof body.choice === "string"
+        ? { choice: body.choice, note: typeof body.note === "string" ? body.note.trim() : "" }
+        : undefined;
+      response.json({ questions: await answerQuestion(home, body.id, answer) });
+    } catch (error) {
+      response.status(400).json({ error: error instanceof Error ? error.message : "The answer could not be saved." });
+    }
+  });
+
+  app.get("/api/question-file", async (request, response) => {
+    const file = await questionFile(home, String(request.query.name ?? ""));
+    if (!file || !/\.(png|jpe?g|gif|webp|mp4)$/i.test(file)) {
+      response.status(404).json({ error: "No such picture." });
+      return;
+    }
+    response.sendFile(file, { dotfiles: "allow" });
   });
 
   app.get("/api/projects", async (_request, response, next) => {

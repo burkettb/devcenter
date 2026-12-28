@@ -1,4 +1,4 @@
-import type { ProjectTask, TaskChanges, TaskCreateResponse, TaskUpdateResponse, ThreadCard, ThreadState, WorkResponse } from "../types";
+import type { ProjectTask, Question, TaskChanges, TaskCreateResponse, TaskUpdateResponse, ThreadCard, ThreadState, WorkResponse } from "../types";
 
 export class EditConflict extends Error {
   constructor(message: string, readonly current: ProjectTask, readonly fields: (keyof TaskChanges)[]) {
@@ -52,6 +52,15 @@ export async function setThreadState(id: string, state: ThreadState): Promise<Th
     body: JSON.stringify({ id, state })
   });
   return (await readJson<{ threads: ThreadCard[] }>(response)).threads;
+}
+
+export async function answerQuestion(id: string, choice?: string, note?: string): Promise<Question[]> {
+  const response = await fetch("/api/question", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, choice, note })
+  });
+  return (await readJson<{ questions: Question[] }>(response)).questions;
 }
 
 export async function createTask(projectPath: string, input: NewTaskInput): Promise<TaskCreateResponse> {

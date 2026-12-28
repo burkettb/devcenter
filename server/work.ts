@@ -4,6 +4,7 @@ import YAML from "yaml";
 import type { ShortlistItem, ThreadCard, ThreadState, WorkProject, WorkResponse } from "../src/types";
 import { threadUrl } from "../src/lib/work";
 import { readMetadata, readTasks } from "./devcenter";
+import { readQuestions } from "./questions";
 import { withFileLock, writeFileAtomic } from "./fileLock";
 
 // The work view reads the home repo directly, not the scanned checkouts. Every
@@ -210,8 +211,10 @@ export async function collectWork(home: string, checkouts: string[]): Promise<Wo
   }
 
   const shortlist = await readShortlist(home, warnings);
+  const questions = await readQuestions(home, warnings);
   return {
     generatedAt: new Date().toISOString(),
+    questions,
     shortlist,
     warnings,
     ticketsIncomplete,

@@ -76,8 +76,45 @@ export interface ShortlistItem {
   ticket?: string;
 }
 
+export interface QuestionOption {
+  label: string;
+  detail?: string;
+  media?: string;
+}
+
+export interface QuestionMedia {
+  file: string;
+  caption?: string;
+}
+
+export interface QuestionAnswer {
+  choice: string;
+  note?: string;
+  at: string;
+}
+
+/** The way out when no offered answer fits. It needs a note. */
+export const noneOfThese = "None of these";
+
+/** A decision an agent wrote so it can be answered on the board. */
+export interface Question {
+  id: string;
+  project: string;
+  question: string;
+  because: string;
+  options: QuestionOption[];
+  pick?: string;
+  media: QuestionMedia[];
+  draft?: string;
+  then?: string;
+  checked?: string;
+  link?: string;
+  answer?: QuestionAnswer;
+}
+
 export interface WorkResponse {
   generatedAt: string;
+  questions?: Question[];
   shortlist?: ShortlistItem[];
   warnings: string[];
   projects: WorkProject[];

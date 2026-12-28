@@ -359,6 +359,10 @@ export function App() {
           work={work}
           onOpenTicket={openTicket}
           onFilter={(filter) => openTicket(undefined, filter)}
+          onQuestions={(questions) => {
+            loadVersion.current++;
+            setWork((current) => current && { ...current, questions });
+          }}
           onThreads={(threads) => {
             loadVersion.current++;
             setWork((current) => current && { ...current, threads });

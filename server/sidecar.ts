@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { resolveDevCenterHome } from "./home";
+import { answerBriefing } from "./questions";
 import { materializeGlobalStandards } from "./standards";
 
 const execFileAsync = promisify(execFile);
@@ -1175,6 +1176,7 @@ export async function ensureSidecar(projectPathInput = ".", devcenterRootInput?:
       ...(await sessionBriefing(context.devcenterTarget))
     ];
 
+    messages.push(...(await answerBriefing(context.devcenterRoot, path.basename(context.storagePath))));
     if (await pathExists(path.join(context.devcenterRoot, "shortlist.yaml"))) {
       messages.push(
         "Up next: When handing off changes in T3, save a pending product decision with the real thread ID and link. " +
